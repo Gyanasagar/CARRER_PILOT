@@ -1,0 +1,6 @@
+{
+  "name": "CareerChoice — Interactive Career Journey Graph",
+  "description": "A stock-market-inspired interactive career journey visualization with four cinematic animation modes, camera zoom and pan, salary growth analytics, and editable local milestones.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
