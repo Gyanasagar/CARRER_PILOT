@@ -1,0 +1,206 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private authenticated user account profile and plan metadata (strictly isolated per UID).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 512 },
+        "plan": { "type": "string", "enum": ["Starter"] },
+        "onboardingCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "plan", "onboardingCompleted", "createdAt", "updatedAt"]
+    },
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Compact private workspace preferences, resume summary, connected job boards, and match weights.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profile": { "type": "object" },
+        "currency": { "type": "string", "enum": ["INR_LPA", "USD_K"] },
+        "speed": { "type": "string", "enum": ["slow", "normal", "fast"] },
+        "notifications": { "type": "object" },
+        "matchWeights": { "type": "object" },
+        "connectedPlatforms": { "type": "array" },
+        "savedWatchlist": { "type": "array" },
+        "resumeTemplate": { "type": "string", "enum": ["classic-ats", "modern-clean", "executive"] },
+        "publishedPortfolioSlug": { "type": "string", "maxLength": 80 },
+        "savedJobIds": { "type": "array" },
+        "skippedJobIds": { "type": "array" },
+        "isSampleData": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "profile", "currency", "speed", "notifications", "matchWeights", "connectedPlatforms", "savedWatchlist", "resumeTemplate", "publishedPortfolioSlug", "savedJobIds", "skippedJobIds", "isSampleData", "createdAt", "updatedAt"]
+    },
+    "CareerMilestone": {
+      "title": "CareerMilestone",
+      "description": "Private career history milestone including confidential compensation (salary).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "company": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "employmentType": { "type": "string", "enum": ["Internship", "Full-time", "Contract", "Freelance", "Employment Break"] },
+        "startDate": { "type": "string", "maxLength": 16 },
+        "endDate": { "type": "string", "maxLength": 16 },
+        "isCurrent": { "type": "boolean" },
+        "salary": { "type": "number" },
+        "location": { "type": "string", "maxLength": 120 },
+        "monogram": { "type": "string", "maxLength": 4 },
+        "accentColor": { "type": "string", "maxLength": 16 },
+        "skills": { "type": "array" },
+        "responsibilities": { "type": "array" },
+        "projects": { "type": "array" },
+        "insight": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "company", "role", "employmentType", "startDate", "isCurrent", "monogram", "accentColor", "skills", "responsibilities", "projects", "insight", "createdAt", "updatedAt"]
+    },
+    "ApplicationRecord": {
+      "title": "ApplicationRecord",
+      "description": "Private job application record with approval gate, tailored drafts, and SHA-256 audit receipt.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "maxLength": 128 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "monogram": { "type": "string", "maxLength": 4 },
+        "accentColor": { "type": "string", "maxLength": 16 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "level": { "type": "string", "enum": ["Fresher", "Internship", "Mid-Level", "Senior", "Staff", "Lead"] },
+        "workMode": { "type": "string", "enum": ["Remote", "Hybrid", "Onsite"] },
+        "location": { "type": "string", "maxLength": 160 },
+        "salaryMin": { "type": "number" },
+        "salaryMax": { "type": "number" },
+        "matchScore": { "type": "number" },
+        "channel": { "type": "string", "maxLength": 64 },
+        "approvalStatus": { "type": "string", "enum": ["Discovered", "Pending review", "Approved", "Paused Verification", "Applied", "Rejected", "Expired"] },
+        "stage": { "type": "string", "enum": ["Applied", "Screening", "Interview", "Offer", "Offer Accepted"] },
+        "versionNumber": { "type": "number" },
+        "approvedVersion": { "type": "number" },
+        "sha256Hash": { "type": "string", "maxLength": 128 },
+        "approvalRevokedReason": { "type": "string", "maxLength": 240 },
+        "pausedVerificationReason": { "type": "string", "maxLength": 64 },
+        "appliedAt": { "type": "string", "maxLength": 40 },
+        "updatedAtLabel": { "type": "string", "maxLength": 40 },
+        "resumeVersion": { "type": "string", "maxLength": 120 },
+        "tailoredSummary": { "type": "string", "maxLength": 4000 },
+        "coverLetter": { "type": "string", "maxLength": 8000 },
+        "formResponses": { "type": "array" },
+        "emailSubject": { "type": "string", "maxLength": 300 },
+        "emailBody": { "type": "string", "maxLength": 8000 },
+        "recruiterName": { "type": "string", "maxLength": 120 },
+        "recruiterEmail": { "type": "string", "maxLength": 254 },
+        "recruiterNotes": { "type": "string", "maxLength": 2000 },
+        "followUpDate": { "type": "string", "maxLength": 32 },
+        "applyUrl": { "type": "string", "maxLength": 512 },
+        "source": { "type": "string", "maxLength": 32 },
+        "downloadedPackAt": { "type": "string", "maxLength": 40 },
+        "auditReceipt": { "type": "object" },
+        "syncedToGraph": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "jobId", "company", "monogram", "accentColor", "role", "level", "workMode", "location", "salaryMin", "salaryMax", "matchScore", "channel", "approvalStatus", "stage", "versionNumber", "resumeVersion", "tailoredSummary", "coverLetter", "formResponses", "emailSubject", "emailBody", "syncedToGraph", "createdAt", "updatedAt"]
+    },
+    "ResumeTrack": {
+      "title": "ResumeTrack",
+      "description": "Role-specific resume variant owned by the user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "targetRole": { "type": "string", "maxLength": 140 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "highlightedSkills": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "label", "targetRole", "summary", "highlightedSkills", "createdAt", "updatedAt"]
+    },
+    "CaseStudy": {
+      "title": "CaseStudy",
+      "description": "Private draft portfolio case study owned by the user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "company": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "maxLength": 120 },
+        "problem": { "type": "string", "maxLength": 3000 },
+        "approach": { "type": "string", "maxLength": 3000 },
+        "outcome": { "type": "string", "maxLength": 2000 },
+        "tags": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "company", "role", "problem", "approach", "outcome", "tags", "createdAt", "updatedAt"]
+    },
+    "PublicPortfolio": {
+      "title": "PublicPortfolio",
+      "description": "Explicitly published public career snapshot with ALL salary, CTC, email, and phone fields stripped.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publishedAt": { "type": "string", "maxLength": 40 },
+        "theme": { "type": "string", "enum": ["obsidian-grid", "cobalt-glass", "emerald-minimal"] },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "headline": { "type": "string", "maxLength": 180 },
+        "location": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "skills": { "type": "array" },
+        "milestones": { "type": "array" },
+        "caseStudies": { "type": "array" },
+        "openToRoles": { "type": "array" },
+        "portfolioUrl": { "type": "string", "maxLength": 300 },
+        "allowAiTwin": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "ownerId", "publishedAt", "theme", "fullName", "headline", "location", "summary", "skills", "milestones", "caseStudies", "openToRoles", "allowAiTwin", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user account profile and plan metadata."
+    },
+    "/users/{userId}/workspace/{workspaceId}": {
+      "schema": { "$ref": "#/entities/UserWorkspace" },
+      "description": "Private synced workspace configuration (document ID: main)."
+    },
+    "/users/{userId}/milestones/{milestoneId}": {
+      "schema": { "$ref": "#/entities/CareerMilestone" },
+      "description": "Private career milestones including confidential salary history."
+    },
+    "/users/{userId}/applications/{appId}": {
+      "schema": { "$ref": "#/entities/ApplicationRecord" },
+      "description": "Private job applications, tailored resumes, cover letters, and SHA-256 receipts."
+    },
+    "/users/{userId}/resumeTracks/{trackId}": {
+      "schema": { "$ref": "#/entities/ResumeTrack" },
+      "description": "Role-specific resume tracks owned by the user."
+    },
+    "/users/{userId}/caseStudies/{studyId}": {
+      "schema": { "$ref": "#/entities/CaseStudy" },
+      "description": "Private draft case studies owned by the user."
+    },
+    "/publicPortfolios/{slug}": {
+      "schema": { "$ref": "#/entities/PublicPortfolio" },
+      "description": "Publicly readable portfolio snapshot by exact slug with all PII and salaries stripped."
+    }
+  }
+}

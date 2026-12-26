@@ -14,15 +14,60 @@ export type WorkMode = 'Remote' | 'Hybrid' | 'Onsite';
 export type RoleLevel = 'Fresher' | 'Internship' | 'Mid-Level' | 'Senior' | 'Staff' | 'Lead';
 
 export type SubmissionChannel =
+  | 'Direct Employer Portal'
   | 'Direct Recruiter Email'
   | 'ATS Portal Bot — Greenhouse'
   | 'ATS Portal Bot — Lever'
+  | 'ATS Portal Bot — Ashby'
   | 'ATS Portal Bot — Workday';
+
+export type JobSource = 'remotive' | 'arbeitnow' | 'greenhouse' | 'lever' | 'ashby' | 'preview';
+
+export type LivePlatformId = 'remotive' | 'arbeitnow' | 'greenhouse' | 'lever' | 'ashby';
+
+export type ExternalPlatformId = 'linkedin' | 'naukri' | 'indeed';
+
+export interface SavedBoardWatch {
+  id: string;
+  provider: 'greenhouse' | 'lever' | 'ashby';
+  slug: string;
+  label: string;
+}
+
+export type ResumeTemplateId = 'classic-ats' | 'modern-clean' | 'executive';
+
+export type RealityVerdict = 'Apply Now' | 'Stretch Bet' | 'Skip / Low ROI' | 'Pick Winner';
+
+export interface RealityCheckResult {
+  source: 'gemini' | 'local';
+  verdict: RealityVerdict;
+  recommendedJobId: string | null;
+  confidence: number;
+  headline: string;
+  honestSummary: string;
+  greenFlags: string[];
+  redFlags: string[];
+  timeToReady: string;
+  nextBestAction: string;
+}
+
+export interface InterviewQuestionItem {
+  type: 'Technical' | 'Behavioral' | 'System Design' | 'Role-Specific';
+  question: string;
+  answerAngle: string;
+}
+
+export interface InterviewPrepResult {
+  source: 'gemini' | 'local';
+  focusTip: string;
+  questions: InterviewQuestionItem[];
+}
 
 export type ApprovalStatus =
   | 'Discovered'
   | 'Pending review'
   | 'Approved'
+  | 'Paused Verification'
   | 'Applied'
   | 'Rejected'
   | 'Expired';
@@ -34,23 +79,40 @@ export type ApplicationStage =
   | 'Offer'
   | 'Offer Accepted';
 
-// Exactly 5 primary destinations — zero duplicate menus
-export type AppTab = 'home' | 'discovery' | 'applications' | 'my-career' | 'settings';
-
-export type MyCareerSubTab =
-  | 'resume'
-  | 'portfolio'
-  | 'advisor'
-  | 'interview'
-  | 'compare'
-  | 'salary'
-  | 'analytics';
+// 6 focused top-level destinations — AI Tools separated cleanly from My Career
+export type AppTab = 'home' | 'jobs' | 'ai-tools' | 'apply-bot' | 'resume' | 'settings';
 
 export type ShellPreviewMode = 'auto' | 'desktop' | 'mobile';
 
 export type DiscoveryCadence = 'manual' | 'daily' | 'weekly' | 'monthly';
 
 export type PortfolioTheme = 'obsidian-grid' | 'cobalt-glass' | 'emerald-minimal';
+
+export type BotStatus = 'idle' | 'scanning' | 'tailoring' | 'paused-verification' | 'ready';
+
+export type NoticePeriodOption = 'Any' | 'Immediate' | '15 days' | '30 days' | '60 days' | '90 days';
+
+export interface LocalUser {
+  id: string;
+  email: string;
+  displayName: string;
+  avatarInitials: string;
+  photoURL?: string | null;
+  emailVerified?: boolean;
+  mode: 'firebase-google' | 'demo-sandbox';
+  createdAt: string;
+  plan: 'Starter' | 'Starter (Demo)' | 'Pro Preview';
+}
+
+export interface ActiveSession {
+  id: string;
+  device: string;
+  browser: string;
+  locationLabel: string;
+  startedAt: string;
+  lastActiveAt: string;
+  isCurrent: boolean;
+}
 
 export interface CareerMilestone {
   id: string;
@@ -60,7 +122,7 @@ export interface CareerMilestone {
   startDate: string; // YYYY-MM
   endDate: string | null; // YYYY-MM or null when current
   isCurrent: boolean;
-  salary: number | null; // INR LPA base units
+  salary: number | null; // INR LPA base units (PRIVATE — stripped before public portfolio publish)
   location?: string;
   monogram: string;
   accentColor: string;
@@ -91,15 +153,26 @@ export interface ResumeProfile {
   summary: string;
   portfolioUrl: string;
   coreSkills: string[];
+  targetRoles?: string[];
+  yearsExperience?: number;
+}
+
+export interface ResumeTrack {
+  id: string;
+  label: string;
+  targetRole: string;
+  summary: string;
+  highlightedSkills: string[];
+  updatedAt: string;
 }
 
 export interface MatchBreakdown {
   total: number; // 0..100
-  skillsScore: number; // out of 35
-  experienceScore: number; // out of 20
-  roleScore: number; // out of 20
-  locationScore: number; // out of 15
-  compensationScore: number; // out of 10
+  skillsScore: number;
+  experienceScore: number;
+  roleScore: number;
+  locationScore: number;
+  compensationScore: number;
   matchedKeywords: string[];
   missingKeywords: string[];
   projectedJumpPercent: number | null;
@@ -121,8 +194,18 @@ export interface MatchedJob {
   location: string;
   salaryMin: number; // INR LPA
   salaryMax: number; // INR LPA
+  salaryDisclosed?: boolean;
+  hasEquity?: boolean;
+  relocationSupport?: boolean;
+  visaSponsorship?: boolean;
+  noticePeriodMax?: Exclude<NoticePeriodOption, 'Any'>;
+  antiGhostVerified?: boolean;
+  responseRateLabel?: string;
   minYearsExp: number;
   channel: SubmissionChannel;
+  applyUrl?: string;
+  source?: JobSource;
+  isLive?: boolean;
   requiresVerification: boolean;
   verificationReason?: 'Email OTP' | 'CAPTCHA Check';
   postedLabel: string;
@@ -163,6 +246,20 @@ export interface DispatchStep {
   status: 'pending' | 'active' | 'paused' | 'done';
 }
 
+export interface AuditReceipt {
+  receiptId: string;
+  applicationId: string;
+  company: string;
+  role: string;
+  versionNumber: number;
+  sha256Hash: string;
+  approvedAt: string;
+  exportedAt: string;
+  channel: SubmissionChannel;
+  fileName: string;
+  note: string;
+}
+
 export interface ApplicationRecord {
   id: string;
   jobId: string;
@@ -181,7 +278,9 @@ export interface ApplicationRecord {
   stage: ApplicationStage;
   versionNumber: number;
   approvedVersion: number | null;
+  sha256Hash?: string | null;
   approvalRevokedReason?: string;
+  pausedVerificationReason?: 'Email OTP' | 'CAPTCHA Check' | null;
   appliedAt: string | null; // ISO date when submitted
   updatedAt: string;
   expiresInDays?: number;
@@ -191,6 +290,14 @@ export interface ApplicationRecord {
   formResponses: Array<{ question: string; answer: string }>;
   emailSubject: string;
   emailBody: string;
+  recruiterName?: string;
+  recruiterEmail?: string;
+  recruiterNotes?: string;
+  followUpDate?: string;
+  applyUrl?: string;
+  source?: JobSource;
+  downloadedPackAt?: string | null;
+  auditReceipt?: AuditReceipt | null;
   syncedToGraph: boolean;
 }
 
@@ -209,6 +316,14 @@ export interface FilterState {
   maxExperience: number;
   selectedSkills: string[];
   searchQuery: string;
+  noticePeriod?: NoticePeriodOption;
+  hideUndisclosedSalary?: boolean;
+  equityOnly?: boolean;
+  relocationOnly?: boolean;
+  visaOnly?: boolean;
+  antiGhostOnly?: boolean;
+  selectedSources?: JobSource[];
+  strictNoticeFilter?: boolean;
 }
 
 export interface ActivityEvent {
@@ -216,7 +331,53 @@ export interface ActivityEvent {
   timestamp: string;
   title: string;
   detail: string;
-  category: 'approval' | 'discovery' | 'resume' | 'graph' | 'system';
+  category: 'approval' | 'discovery' | 'resume' | 'graph' | 'system' | 'security';
+}
+
+export interface PortfolioCaseStudy {
+  id: string;
+  title: string;
+  company: string;
+  role: string;
+  problem: string;
+  approach: string;
+  outcome: string;
+  tags: string[];
+  createdAt: string;
+}
+
+/** Public-safe milestone snapshot — NEVER contains salary/CTC. */
+export interface PublicMilestoneSnapshot {
+  company: string;
+  role: string;
+  employmentType: EmploymentType;
+  startDate: string;
+  endDate: string | null;
+  isCurrent: boolean;
+  location?: string;
+  monogram: string;
+  accentColor: string;
+  skills: string[];
+  responsibilities: string[];
+  projects: string[];
+}
+
+/** Explicitly published public portfolio stored without ANY private salary/CTC data. */
+export interface PublicPortfolio {
+  slug: string;
+  publishedAt: string;
+  theme: PortfolioTheme;
+  fullName: string;
+  headline: string;
+  location: string;
+  summary: string;
+  skills: string[];
+  milestones: PublicMilestoneSnapshot[];
+  caseStudies: PortfolioCaseStudy[];
+  openToRoles: string[];
+  contactEmail?: string;
+  portfolioUrl?: string;
+  allowAiTwin: boolean;
 }
 
 export interface PortfolioProject {
@@ -280,6 +441,7 @@ export const APPROVAL_STATUS_TABS: Array<'All' | ApprovalStatus> = [
   'Discovered',
   'Pending review',
   'Approved',
+  'Paused Verification',
   'Applied',
   'Rejected',
   'Expired',

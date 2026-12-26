@@ -7,6 +7,7 @@ import type {
 import { formatDateRange, formatSalary } from '../../data/sampleData';
 import { CompanyMark } from '../CompanyMark';
 import { AnimatedCounter } from '../AnimatedCounter';
+import { useCareerStore } from '../../store/useCareerStore';
 
 interface MilestoneDetailCardProps {
   milestone: CareerMilestone | null;
@@ -29,6 +30,8 @@ export function MilestoneDetailCard({
   onEditClick,
   compact = false,
 }: MilestoneDetailCardProps) {
+  const { privacyBlur } = useCareerStore();
+
   if (!milestone || !metrics) {
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#101827]/72 p-8 text-center backdrop-blur-xl">
@@ -43,6 +46,7 @@ export function MilestoneDetailCard({
   const isBreak = milestone.employmentType === 'Employment Break';
   const hasGrowth = metrics.growthPercent !== null && metrics.growthPercent !== undefined;
   const isPositive = (metrics.growthPercent ?? 0) >= 0;
+  const salaryBlur = privacyBlur ? 'privacy-blur' : 'privacy-blur-active';
 
   return (
     <article
@@ -140,7 +144,7 @@ export function MilestoneDetailCard({
           <div className="flex items-end justify-between gap-3">
             <div>
               <p className="text-[11px] font-medium text-slate-400">Package trajectory</p>
-              <div className="mt-1 flex flex-wrap items-baseline gap-2">
+              <div className={`mt-1 flex flex-wrap items-baseline gap-2 ${salaryBlur}`}>
                 {metrics.previousSalary !== null && (
                   <>
                     <span className="font-mono tabular-nums text-xs text-slate-400">

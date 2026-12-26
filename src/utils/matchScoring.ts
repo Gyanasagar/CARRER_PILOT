@@ -30,24 +30,38 @@ export function computeJobMatch(
   profile.coreSkills.forEach((s) => userSkillSet.add(s.toLowerCase().trim()));
   milestones.forEach((m) => m.skills.forEach((s) => userSkillSet.add(s.toLowerCase().trim())));
 
-  const allJobKeywords = [...job.requiredSkills, ...job.preferredSkills];
+  const seenKw = new Set<string>();
+  const allJobKeywords: string[] = [];
+  for (const raw of [...job.requiredSkills, ...job.preferredSkills]) {
+    const clean = raw.trim();
+    const low = clean.toLowerCase();
+    if (!clean || seenKw.has(low)) continue;
+    seenKw.add(low);
+    allJobKeywords.push(clean);
+  }
+
   const matchedKeywords: string[] = [];
   const missingKeywords: string[] = [];
+  const matchedLowerSet = new Set<string>();
 
   for (const kw of allJobKeywords) {
     const low = kw.toLowerCase();
     const isHit =
       userSkillSet.has(low) ||
       Array.from(userSkillSet).some((us) => us.includes(low) || low.includes(us));
-    if (isHit) matchedKeywords.push(kw);
-    else missingKeywords.push(kw);
+    if (isHit) {
+      matchedKeywords.push(kw);
+      matchedLowerSet.add(low);
+    } else {
+      missingKeywords.push(kw);
+    }
   }
 
-  const reqHits = job.requiredSkills.filter((kw) => matchedKeywords.includes(kw)).length;
+  const reqHits = job.requiredSkills.filter((kw) => matchedLowerSet.has(kw.trim().toLowerCase())).length;
   const reqRatio = job.requiredSkills.length > 0 ? reqHits / job.requiredSkills.length : 1;
   const prefRatio =
     job.preferredSkills.length > 0
-      ? job.preferredSkills.filter((kw) => matchedKeywords.includes(kw)).length /
+      ? job.preferredSkills.filter((kw) => matchedLowerSet.has(kw.trim().toLowerCase())).length /
         job.preferredSkills.length
       : 0.7;
   const skillsRatio = reqRatio * 0.78 + prefRatio * 0.22;

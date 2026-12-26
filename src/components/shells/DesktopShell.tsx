@@ -1,35 +1,41 @@
 import { useEffect, useState } from 'react';
 import {
+  BrainCircuit,
   ChevronLeft,
   ChevronRight,
-  Compass,
+  FileText,
+  Globe,
   Home,
-  Layers,
-  Monitor,
   Settings,
-  ShieldCheck,
-  Smartphone,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import type { AppTab } from '../../types/career';
 import { useCareerStore } from '../../store/useCareerStore';
+import { TopHeader } from '../chrome/TopHeader';
 import { HomeDashboardView } from '../home/HomeDashboardView';
 import { JobDiscoveryView } from '../discover/JobDiscoveryView';
 import { ApprovalCenterView } from '../applications/ApprovalCenterView';
-import { MyCareerView } from '../career/MyCareerView';
+import { ResumeStudioView } from '../resume/ResumeStudioView';
+import { AiToolsView } from '../ai-tools/AiToolsView';
 import { SettingsProfileView } from '../settings/SettingsProfileView';
-import { PWAInstallButton } from '../common/PWAInstallButton';
 
-// Exactly 5 primary destinations — zero duplicates
+// 6 crisp top-level destinations — AI Tools now has its own home
 const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: typeof Home }> = [
   { id: 'home', label: 'Home', icon: Home },
-  { id: 'discovery', label: 'Discovery', icon: Compass },
-  { id: 'applications', label: 'Applications', icon: ShieldCheck },
-  { id: 'my-career', label: 'My Career', icon: Layers },
+  { id: 'jobs', label: 'Discovery', icon: Globe },
+  { id: 'ai-tools', label: 'AI Tools', icon: BrainCircuit },
+  { id: 'apply-bot', label: 'Applications', icon: Sparkles },
+  { id: 'resume', label: 'My Career', icon: FileText },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
-export function DesktopShell() {
+interface DesktopShellProps {
+  onOpenCommandPalette: () => void;
+  onNavigatePath: (path: string) => void;
+}
+
+export function DesktopShell({ onOpenCommandPalette, onNavigatePath }: DesktopShellProps) {
   const {
     activeTab,
     setActiveTab,
@@ -37,7 +43,6 @@ export function DesktopShell() {
     selectedMilestoneIndex,
     setSelectedMilestoneIndex,
     setImportModalOpen,
-    setShellPreview,
     filteredJobs,
     pendingApprovalCount,
     projectedFutureJobs,
@@ -46,17 +51,16 @@ export function DesktopShell() {
 
   const [railCollapsed, setRailCollapsed] = useState(false);
 
-  // Desktop keyboard navigation on Home graph
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A') return;
       if (activeTab !== 'home') return;
       if (e.key === 'ArrowLeft') {
         setSelectedMilestoneIndex(Math.max(0, selectedMilestoneIndex - 1));
       } else if (e.key === 'ArrowRight') {
         setSelectedMilestoneIndex(Math.min(milestones.length - 1, selectedMilestoneIndex + 1));
-      } else if (e.key === 'Enter' && projectedFutureJobs[0] && tag !== 'BUTTON' && tag !== 'A') {
+      } else if (e.key === 'Enter' && projectedFutureJobs[0]) {
         openPreflightForJob(projectedFutureJobs[0].job.id);
       }
     };
@@ -68,66 +72,12 @@ export function DesktopShell() {
 
   return (
     <div className="relative z-10 flex min-h-screen flex-col">
-      {/* Minimal Top Bar */}
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-white/[0.07] bg-[#070B14]/84 px-5 backdrop-blur-md">
-        <div className="flex min-w-0 items-center gap-4">
-          <a
-            href="#home"
-            onClick={(e) => {
-              e.preventDefault();
-              setActiveTab('home');
-            }}
-            className="font-display text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
-          >
-            Career<span className="text-[#4DA3FF]">Choice</span>
-          </a>
-          <span className="hidden h-4 w-px bg-white/12 lg:block" aria-hidden="true" />
-          <span className="hidden truncate text-xs text-slate-400 lg:inline">
-            Discover the right opportunity. Apply with confidence.
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <PWAInstallButton />
-
-          <button
-            type="button"
-            onClick={() => setImportModalOpen(true)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#4DA3FF] px-3 text-xs font-semibold text-[#060A14] transition-colors hover:bg-[#6CB5FF] whitespace-nowrap shrink-0"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            <span>Import Resume</span>
-          </button>
-
-          <div
-            role="group"
-            aria-label="Interface preview mode"
-            className="ml-1 flex items-center gap-0.5 rounded-lg border border-white/10 bg-[#0D1424] p-0.5"
-          >
-            <button
-              type="button"
-              onClick={() => setShellPreview('desktop')}
-              title="Desktop Command Center"
-              aria-label="Desktop view"
-              className="flex h-7 w-7 items-center justify-center rounded-md bg-white/12 text-white"
-            >
-              <Monitor className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShellPreview('mobile')}
-              title="Preview Mobile Companion"
-              aria-label="Mobile preview"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition-colors hover:text-white"
-            >
-              <Smartphone className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      </header>
+      <TopHeader
+        onOpenCommandPalette={onOpenCommandPalette}
+        onNavigatePath={onNavigatePath}
+      />
 
       <div className="flex flex-1">
-        {/* Collapsible Left Navigation Rail — 5 Primary Destinations */}
         <aside
           className={`sticky top-14 hidden h-[calc(100vh-3.5rem)] shrink-0 flex-col justify-between border-r border-white/[0.06] bg-[#080D18]/82 py-4 backdrop-blur-md transition-[width] duration-200 md:flex ${
             railCollapsed ? 'w-16 px-2' : 'w-56 px-3'
@@ -156,12 +106,12 @@ export function DesktopShell() {
                 >
                   <Icon className={`h-4 w-4 shrink-0 ${isAct ? 'text-[#4DA3FF]' : ''}`} />
                   {!railCollapsed && (
-                    <span className="flex-1 truncate text-left whitespace-nowrap">{item.label}</span>
+                    <span className="flex-1 truncate whitespace-nowrap text-left">{item.label}</span>
                   )}
-                  {!railCollapsed && item.id === 'discovery' && (
+                  {!railCollapsed && item.id === 'jobs' && (
                     <span className="font-mono text-[10px] text-[#36E0D0]">{filteredJobs.length}</span>
                   )}
-                  {!railCollapsed && item.id === 'applications' && pendingApprovalCount > 0 && (
+                  {!railCollapsed && item.id === 'apply-bot' && pendingApprovalCount > 0 && (
                     <span className="font-mono text-[10px] text-amber-300">{pendingApprovalCount}</span>
                   )}
                 </button>
@@ -188,31 +138,43 @@ export function DesktopShell() {
           </button>
         </aside>
 
-        {/* Main Workspace */}
         <main className="min-w-0 flex-1 px-5 py-5 lg:px-7">
           <div className="mx-auto max-w-[1380px]">
-            {activeTab !== 'home' && (
-              <div className="mb-4">
-                <h1 className="font-display text-2xl font-extrabold tracking-tight text-white">
-                  {activeTab === 'discovery' && 'AI Job Discovery'}
-                  {activeTab === 'applications' && 'Application Approval Center'}
-                  {activeTab === 'my-career' && 'My Career'}
-                  {activeTab === 'settings' && 'Settings & Profile'}
-                </h1>
-                <p className="mt-0.5 text-xs text-slate-400 sm:text-sm">
-                  {activeTab === 'discovery' && 'Filter matched opportunities using transparent weighted scoring synced to your resume.'}
-                  {activeTab === 'applications' && 'Review tailored packs, verify exact versions, and authorize submission before anything is sent.'}
-                  {activeTab === 'my-career' && 'Resume Studio, Interactive Portfolio Builder, AI Advisor, Interview Prep, and Analytics.'}
-                  {activeTab === 'settings' && 'Configure profile details, match weights, notifications, integrations, and data privacy.'}
-                </p>
+            {activeTab !== 'home' && activeTab !== 'jobs' && (
+              <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h1 className="font-display text-2xl font-extrabold tracking-tight text-white">
+                    {activeTab === 'ai-tools' && 'AI Tools & Plans'}
+                    {activeTab === 'apply-bot' && 'Applications'}
+                    {activeTab === 'resume' && 'My Career'}
+                    {activeTab === 'settings' && 'Settings & Account'}
+                  </h1>
+                  <p className="mt-0.5 text-xs text-slate-400 sm:text-sm">
+                    {activeTab === 'ai-tools' && 'Your dedicated AI suite — Discovery Bot, Resume Tailoring, Reality AI, Interview Coach, Portfolio Builder, partner brands, and plans.'}
+                    {activeTab === 'apply-bot' && 'Review tailored packs, lock approved versions, track progress, and manage recruiter follow-ups.'}
+                    {activeTab === 'resume' && 'Simple, calm workspace for your master resume, role tracks, and public portfolio.'}
+                    {activeTab === 'settings' && 'Manage Google Sign-In, connected job boards, privacy blur, and active sessions.'}
+                  </p>
+                </div>
+                {activeTab === 'resume' && (
+                  <button
+                    type="button"
+                    onClick={() => setImportModalOpen(true)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#4DA3FF] px-4 text-xs font-bold text-[#060A14] hover:bg-[#6CB5FF]"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Upload Resume</span>
+                  </button>
+                )}
               </div>
             )}
 
             {activeTab === 'home' && <HomeDashboardView />}
-            {activeTab === 'discovery' && <JobDiscoveryView />}
-            {activeTab === 'applications' && <ApprovalCenterView />}
-            {activeTab === 'my-career' && <MyCareerView />}
-            {activeTab === 'settings' && <SettingsProfileView />}
+            {activeTab === 'jobs' && <JobDiscoveryView />}
+            {activeTab === 'ai-tools' && <AiToolsView onNavigatePath={onNavigatePath} />}
+            {activeTab === 'apply-bot' && <ApprovalCenterView />}
+            {activeTab === 'resume' && <ResumeStudioView onNavigatePath={onNavigatePath} />}
+            {activeTab === 'settings' && <SettingsProfileView onNavigatePath={onNavigatePath} />}
           </div>
         </main>
       </div>

@@ -33,6 +33,7 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
     updateTailoredResume,
     submitApplication,
     applications,
+    matchWeights,
     setActiveTab,
   } = useCareerStore();
 
@@ -309,6 +310,32 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
                 </p>
               </div>
 
+              {/* Horizontal dot progress tracker */}
+              <div className="flex items-center justify-center gap-2">
+                {steps.map((s, idx) => (
+                  <div key={s.id} className="flex items-center gap-2">
+                    <span
+                      className={`h-3 w-3 rounded-full transition-all duration-300 ${
+                        s.status === 'done'
+                          ? 'bg-[#55E6A5] shadow-[0_0_12px_#55E6A5]'
+                          : s.status === 'paused'
+                            ? 'bg-amber-400 animate-pulse shadow-[0_0_12px_#F59E0B]'
+                            : s.status === 'active'
+                              ? 'bg-[#4DA3FF] animate-pulse shadow-[0_0_12px_#4DA3FF]'
+                              : 'bg-white/15'
+                      }`}
+                    />
+                    {idx < steps.length - 1 && (
+                      <span
+                        className={`h-0.5 w-10 rounded-full transition-colors duration-300 ${
+                          s.status === 'done' ? 'bg-[#55E6A5]' : 'bg-white/12'
+                        }`}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+
               <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-[#101827]/70 px-4">
                 {steps.map((s) => (
                   <div key={s.id} className="flex items-start gap-3 py-3.5">
@@ -345,11 +372,11 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
                     type="button"
                     onClick={() => {
                       closePreflight();
-                      setActiveTab('applications');
+                      setActiveTab('apply-bot');
                     }}
                     className="h-10 rounded-lg bg-[#4DA3FF] px-5 text-xs font-semibold text-[#060A14] hover:bg-[#6CB5FF]"
                   >
-                    Open Approval Center
+                    Open Apply Bot
                   </button>
                   <button
                     type="button"
@@ -456,18 +483,29 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
                   <div className="rounded-xl border border-white/[0.08] bg-[#101827]/70 p-4">
                     <p className="mb-2.5 text-xs font-semibold text-white">Weighted fit breakdown</p>
                     <div className="grid grid-cols-5 gap-2 text-center font-mono tabular-nums text-[10px]">
-                      {[
-                        { k: 'Skills', v: `${match.skillsScore}/35` },
-                        { k: 'Exp', v: `${match.experienceScore}/20` },
-                        { k: 'Role', v: `${match.roleScore}/20` },
-                        { k: 'Mode', v: `${match.locationScore}/15` },
-                        { k: 'Comp', v: `${match.compensationScore}/10` },
-                      ].map((item) => (
-                        <div key={item.k} className="rounded-md bg-[#070B14]/70 py-1.5">
-                          <div className="font-semibold text-slate-100">{item.v}</div>
-                          <div className="text-slate-500">{item.k}</div>
-                        </div>
-                      ))}
+                      {(() => {
+                        const totalW = Math.max(
+                          1,
+                          matchWeights.skills +
+                            matchWeights.experience +
+                            matchWeights.role +
+                            matchWeights.location +
+                            matchWeights.compensation
+                        );
+                        const cap = (w: number) => Math.round((w / totalW) * 100);
+                        return [
+                          { k: 'Skills', v: `${match.skillsScore}/${cap(matchWeights.skills)}` },
+                          { k: 'Exp', v: `${match.experienceScore}/${cap(matchWeights.experience)}` },
+                          { k: 'Role', v: `${match.roleScore}/${cap(matchWeights.role)}` },
+                          { k: 'Mode', v: `${match.locationScore}/${cap(matchWeights.location)}` },
+                          { k: 'Comp', v: `${match.compensationScore}/${cap(matchWeights.compensation)}` },
+                        ].map((item) => (
+                          <div key={item.k} className="rounded-md bg-[#070B14]/70 py-1.5">
+                            <div className="font-semibold text-slate-100">{item.v}</div>
+                            <div className="text-slate-500">{item.k}</div>
+                          </div>
+                        ));
+                      })()}
                     </div>
                   </div>
 
@@ -539,7 +577,9 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span className="text-xs text-slate-400">
                   {alreadyApplied
-                    ? `Previously applied on ${alreadyApplied.appliedAt} (${alreadyApplied.stage})`
+                    ? alreadyApplied.appliedAt
+                      ? `Previously applied on ${alreadyApplied.appliedAt} (${alreadyApplied.stage})`
+                      : `Queued in Approval Center (${alreadyApplied.approvalStatus} · v${alreadyApplied.versionNumber})`
                     : `Press Enter or click to apply with ${resume.versionLabel}`}
                 </span>
                 <button
@@ -548,7 +588,7 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
                   className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#4DA3FF] px-6 text-xs font-bold text-[#060A14] transition-colors hover:bg-[#6CB5FF]"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>{alreadyApplied ? 'Re-send Application' : 'Confirm & One-Click Apply'}</span>
+                  <span>{alreadyApplied?.appliedAt ? 'Re-send Application' : 'Confirm & One-Click Apply'}</span>
                 </button>
               </div>
             )}

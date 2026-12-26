@@ -1,68 +1,103 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Bookmark,
-  ChevronDown,
-  FileCheck2,
-  RefreshCw,
+  BrainCircuit,
+  Building2,
+  ClipboardPaste,
+  ExternalLink,
+  Globe,
+  Loader2,
   RotateCcw,
   Search,
-  Send,
-  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Upload,
   X,
 } from 'lucide-react';
-import type { RoleLevel, WorkMode } from '../../types/career';
+import type { LivePlatformId, NoticePeriodOption, RoleLevel, WorkMode } from '../../types/career';
 import { useCareerStore } from '../../store/useCareerStore';
-import { formatSalary, formatSalaryRange } from '../../data/sampleData';
+import { formatSalaryRange } from '../../data/sampleData';
+import { safeExternalUrl } from '../../utils/resumeExport';
+import {
+  SUGGESTED_ATS_BOARDS,
+  buildExternalPlatformLinks,
+  type AtsProvider,
+} from '../../services/jobConnectors';
 import { CompanyMark } from '../CompanyMark';
 
 interface JobDiscoveryViewProps {
   isMobileMode?: boolean;
 }
 
+const MATCH_PRESETS = [
+  { label: 'All', value: 0 },
+  { label: '50%+', value: 50 },
+  { label: '70%+', value: 70 },
+  { label: '85%+', value: 85 },
+];
 const WORK_MODES: Array<'All' | WorkMode> = ['All', 'Remote', 'Hybrid', 'Onsite'];
 const ROLE_LEVELS: Array<'All' | RoleLevel> = ['All', 'Fresher', 'Internship', 'Mid-Level', 'Senior', 'Staff', 'Lead'];
-const POPULAR_SKILLS = ['TypeScript', 'React', 'Distributed Systems', 'Performance Engineering', 'Go', 'Node.js', 'System Design'];
+const NOTICE_PERIODS: NoticePeriodOption[] = ['Any', 'Immediate', '15 days', '30 days', '60 days', '90 days'];
 const FRESHNESS_OPTIONS = [
   { label: 'Any time', days: 30 },
-  { label: 'Last 24h', days: 1 },
-  { label: 'Last 3 days', days: 3 },
-  { label: 'Last 7 days', days: 7 },
+  { label: '24h', days: 1 },
+  { label: '3 days', days: 3 },
+  { label: '7 days', days: 7 },
+];
+const CONNECTABLE_PLATFORMS: Array<{ id: LivePlatformId; label: string }> = [
+  { id: 'remotive', label: 'Remotive' },
+  { id: 'arbeitnow', label: 'Arbeitnow' },
+  { id: 'greenhouse', label: 'Greenhouse' },
+  { id: 'lever', label: 'Lever' },
+  { id: 'ashby', label: 'Ashby' },
 ];
 
 export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps) {
   const {
+    profile,
+    liveJobs,
+    jobFeedMode,
+    setJobFeedMode,
+    isSearchingJobs,
+    jobSearchError,
+    jobWarnings,
+    scanAllConnectedPlatforms,
+    fetchAtsBoardJobs,
+    connectedPlatforms,
+    toggleConnectedPlatform,
+    savedWatchlist,
+    importExternalJobFromText,
+    launchRealityCheckForJobs,
+    openPreflightForJob,
     filteredJobs,
     filters,
     setFilters,
     resetFilters,
-    runManualDiscovery,
-    lastScanLabel,
     currency,
+    privacyBlur,
     savedJobIds,
     toggleSaveJob,
     skippedJobIds,
     skipJob,
     resetSkippedJobs,
-    openPreflightForJob,
-    prepareApplicationForJob,
-    getOrCreateTailoredResume,
     applications,
-    setActiveTab,
+    setImportModalOpen,
   } = useCareerStore();
 
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
-  const [openPopover, setOpenPopover] = useState<'mode' | 'level' | 'skills' | 'country' | 'fresh' | null>(null);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const close = (e: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        setOpenPopover(null);
-      }
-    };
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, []);
+  const [filtersPanelOpen, setFiltersPanelOpen] = useState(false);
+  const [panelTab, setPanelTab] = useState<'filters' | 'platforms' | 'paste-jd'>('filters');
+  const [atsProvider, setAtsProvider] = useState<AtsProvider>('greenhouse');
+  const [atsSlug, setAtsSlug] = useState('stripe');
+  const [extCompany, setExtCompany] = useState('');
+  const [extRole, setExtRole] = useState('');
+  const [extLocation, setExtLocation] = useState('');
+  const [extUrl, setExtUrl] = useState('');
+  const [extJdText, setExtJdText] = useState('');
+  const [searchInput, setSearchInput] = useState(filters.searchQuery || '');
+  const listTopRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!selectedJobId && filteredJobs.length > 0) {
@@ -88,324 +123,495 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
 
   const activeDesktopScored =
     filteredJobs.find((s) => s.job.id === selectedJobId) ?? filteredJobs[0] ?? null;
-  const activeTailored = activeDesktopScored
-    ? getOrCreateTailoredResume(activeDesktopScored.job.id)
-    : null;
+  const activeApplyUrl = safeExternalUrl(activeDesktopScored?.job.applyUrl);
 
-  const filterBar = (
-    <div
-      ref={popoverRef}
-      className="flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#101827]/72 p-4 backdrop-blur-xl"
-    >
-      {/* Honest preview source notice + Manual search action */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3 text-[11px]">
-        <span className="text-slate-400">
-          Preview catalog (live connectors for Greenhouse, Lever, Wellfound, Naukri &amp; LinkedIn are unconfigured in this standalone build) ·{' '}
-          <span className="font-mono text-slate-300">{lastScanLabel}</span>
-        </span>
-        <button
-          type="button"
-          onClick={runManualDiscovery}
-          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[#36E0D0]/35 bg-[#36E0D0]/10 px-2.5 font-medium text-[#36E0D0] hover:bg-[#36E0D0]/20 whitespace-nowrap"
-        >
-          <RefreshCw className="h-3 w-3" />
-          <span>Run search</span>
-        </button>
+  const externalPlatformLinks = useMemo(
+    () =>
+      buildExternalPlatformLinks({
+        query: searchInput || profile.targetRoles?.[0] || profile.coreSkills.slice(0, 2).join(' '),
+        location: filters.country === 'India' ? 'India' : '',
+        workMode: filters.workMode,
+      }),
+    [searchInput, profile.targetRoles, profile.coreSkills, filters.country, filters.workMode]
+  );
+
+  const activeFilterChips = useMemo(() => {
+    const chips: Array<{ id: string; label: string; onRemove: () => void }> = [];
+    if (filters.workMode !== 'All') {
+      chips.push({ id: 'mode', label: filters.workMode, onRemove: () => setFilters((f) => ({ ...f, workMode: 'All' })) });
+    }
+    if (filters.roleLevel !== 'All') {
+      chips.push({ id: 'level', label: filters.roleLevel, onRemove: () => setFilters((f) => ({ ...f, roleLevel: 'All' })) });
+    }
+    if (filters.country !== 'All') {
+      chips.push({ id: 'country', label: filters.country, onRemove: () => setFilters((f) => ({ ...f, country: 'All' })) });
+    }
+    if (filters.freshnessDays < 30) {
+      chips.push({ id: 'fresh', label: `≤ ${filters.freshnessDays}d`, onRemove: () => setFilters((f) => ({ ...f, freshnessDays: 30 })) });
+    }
+    if (filters.noticePeriod && filters.noticePeriod !== 'Any') {
+      chips.push({ id: 'notice', label: `Notice: ${filters.noticePeriod}`, onRemove: () => setFilters((f) => ({ ...f, noticePeriod: 'Any', strictNoticeFilter: false })) });
+    }
+    if (filters.hideUndisclosedSalary) {
+      chips.push({ id: 'undisclosed', label: 'Salary disclosed', onRemove: () => setFilters((f) => ({ ...f, hideUndisclosedSalary: false })) });
+    }
+    if (filters.antiGhostOnly) {
+      chips.push({ id: 'ats', label: 'Direct ATS', onRemove: () => setFilters((f) => ({ ...f, antiGhostOnly: false })) });
+    }
+    if (filters.equityOnly) {
+      chips.push({ id: 'equity', label: 'ESOP/Equity', onRemove: () => setFilters((f) => ({ ...f, equityOnly: false })) });
+    }
+    if (filters.visaOnly) {
+      chips.push({ id: 'visa', label: 'Visa', onRemove: () => setFilters((f) => ({ ...f, visaOnly: false })) });
+    }
+    return chips;
+  }, [filters, setFilters]);
+
+  const handleRunScan = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setFilters((f) => ({ ...f, searchQuery: searchInput }));
+    void scanAllConnectedPlatforms(searchInput);
+  };
+
+  const handleImportExternalJd = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!extCompany.trim() || !extRole.trim()) return;
+    importExternalJobFromText({
+      company: extCompany,
+      role: extRole,
+      location: extLocation,
+      applyUrl: extUrl,
+      jdText: extJdText,
+    });
+    setFiltersPanelOpen(false);
+    setExtCompany('');
+    setExtRole('');
+    setExtLocation('');
+    setExtUrl('');
+    setExtJdText('');
+  };
+
+  const salaryClass = privacyBlur ? 'privacy-blur' : 'privacy-blur-active';
+  const fitTone = (score: number) =>
+    score >= 75
+      ? 'text-[#55E6A5] bg-[#55E6A5]/12 border-[#55E6A5]/30'
+      : score >= 55
+        ? 'text-[#36E0D0] bg-[#36E0D0]/12 border-[#36E0D0]/30'
+        : 'text-amber-300 bg-amber-400/12 border-amber-400/30';
+
+  /* Slim, single-row top bar so jobs appear IMMEDIATELY above the fold */
+  const compactToolbar = (
+    <div ref={listTopRef} className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-baseline gap-2.5">
+          <h1 className="font-display text-xl font-extrabold tracking-tight text-white sm:text-2xl">
+            Matched Jobs
+          </h1>
+          <span className="font-mono text-xs text-[#36E0D0]">
+            {filteredJobs.length} roles · {jobFeedMode === 'live' && liveJobs.length > 0 ? 'Live' : 'Preview'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#0D1424] p-0.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setJobFeedMode('live')}
+            className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+              jobFeedMode === 'live' ? 'bg-[#55E6A5]/20 text-[#55E6A5]' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Live ({liveJobs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setJobFeedMode('preview')}
+            className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+              jobFeedMode === 'preview' ? 'bg-white/12 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Sample
+          </button>
+        </div>
       </div>
 
-      <div className={`grid gap-4 ${isMobileMode ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-3'}`}>
-        <div className="relative flex items-center">
-          <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-slate-500" />
+      {/* Single compact search + % match chips + collapsible Filters toggle */}
+      <form
+        onSubmit={handleRunScan}
+        className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/[0.08] bg-[#101827]/85 p-2 backdrop-blur-xl"
+      >
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
           <input
             type="text"
-            value={filters.searchQuery}
-            onChange={(e) => setFilters((f) => ({ ...f, searchQuery: e.target.value }))}
-            placeholder="Role, skill, company, city…"
-            className="h-9 w-full rounded-lg border border-white/10 bg-[#070B14] pl-8 pr-3 text-xs text-white placeholder:text-slate-600 focus:border-[#4DA3FF] focus:outline-none"
+            value={searchInput}
+            onChange={(e) => {
+              setSearchInput(e.target.value);
+              setFilters((f) => ({ ...f, searchQuery: e.target.value }));
+            }}
+            placeholder="Role, skill, or Boolean query (optional)…"
+            className="h-9 w-full rounded-xl bg-[#070B14] pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-[#4DA3FF]/60"
           />
         </div>
 
-        <label className="flex flex-col gap-1">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="text-slate-400">Minimum package</span>
-            <span className="font-mono tabular-nums font-semibold text-white">
-              {formatSalary(filters.minSalary, currency, true)}+
-            </span>
-          </div>
-          <input
-            type="range"
-            min={20}
-            max={70}
-            step={2}
-            value={filters.minSalary}
-            onChange={(e) => setFilters((f) => ({ ...f, minSalary: Number(e.target.value) }))}
-            className="h-1.5 w-full cursor-pointer accent-[#4DA3FF]"
-          />
-        </label>
-
-        <label className="flex flex-col gap-1">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="text-slate-400">Minimum match score</span>
-            <span className="font-mono tabular-nums font-semibold text-[#55E6A5]">
-              {filters.minMatchScore}%+
-            </span>
-          </div>
-          <input
-            type="range"
-            min={50}
-            max={95}
-            step={1}
-            value={filters.minMatchScore}
-            onChange={(e) => setFilters((f) => ({ ...f, minMatchScore: Number(e.target.value) }))}
-            className="h-1.5 w-full cursor-pointer accent-[#55E6A5]"
-          />
-        </label>
-      </div>
-
-      {/* Auto-closing contextual filter popovers */}
-      <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-3">
-        {/* Work Mode */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setOpenPopover((p) => (p === 'mode' ? null : 'mode'))}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-[#070B14] px-3 text-xs text-slate-200 hover:border-white/25"
-          >
-            <span>Mode: {filters.workMode}</span>
-            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-          </button>
-          {openPopover === 'mode' && (
-            <div className="absolute left-0 top-10 z-30 w-36 rounded-xl border border-white/12 bg-[#0D1424] p-1 shadow-xl">
-              {WORK_MODES.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => {
-                    setFilters((f) => ({ ...f, workMode: m }));
-                    setOpenPopover(null);
-                  }}
-                  className={`block w-full rounded-lg px-3 py-1.5 text-left text-xs ${
-                    filters.workMode === m ? 'bg-[#4DA3FF]/20 text-white' : 'text-slate-300 hover:bg-white/[0.06]'
-                  }`}
-                >
-                  {m}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Role Level */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setOpenPopover((p) => (p === 'level' ? null : 'level'))}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-[#070B14] px-3 text-xs text-slate-200 hover:border-white/25"
-          >
-            <span>Level: {filters.roleLevel}</span>
-            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-          </button>
-          {openPopover === 'level' && (
-            <div className="absolute left-0 top-10 z-30 w-40 rounded-xl border border-white/12 bg-[#0D1424] p-1 shadow-xl">
-              {ROLE_LEVELS.map((l) => (
-                <button
-                  key={l}
-                  type="button"
-                  onClick={() => {
-                    setFilters((f) => ({ ...f, roleLevel: l }));
-                    setOpenPopover(null);
-                  }}
-                  className={`block w-full rounded-lg px-3 py-1.5 text-left text-xs ${
-                    filters.roleLevel === l ? 'bg-[#4DA3FF]/20 text-white' : 'text-slate-300 hover:bg-white/[0.06]'
-                  }`}
-                >
-                  {l}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Country (India / International) */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setOpenPopover((p) => (p === 'country' ? null : 'country'))}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-[#070B14] px-3 text-xs text-slate-200 hover:border-white/25"
-          >
-            <span>Region: {filters.country}</span>
-            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-          </button>
-          {openPopover === 'country' && (
-            <div className="absolute left-0 top-10 z-30 w-40 rounded-xl border border-white/12 bg-[#0D1424] p-1 shadow-xl">
-              {['All', 'India', 'International'].map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => {
-                    setFilters((f) => ({ ...f, country: c }));
-                    setOpenPopover(null);
-                  }}
-                  className={`block w-full rounded-lg px-3 py-1.5 text-left text-xs ${
-                    filters.country === c ? 'bg-[#4DA3FF]/20 text-white' : 'text-slate-300 hover:bg-white/[0.06]'
-                  }`}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Posting Freshness */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setOpenPopover((p) => (p === 'fresh' ? null : 'fresh'))}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-[#070B14] px-3 text-xs text-slate-200 hover:border-white/25"
-          >
-            <span>{FRESHNESS_OPTIONS.find((o) => o.days === filters.freshnessDays)?.label ?? 'Any time'}</span>
-            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-          </button>
-          {openPopover === 'fresh' && (
-            <div className="absolute left-0 top-10 z-30 w-36 rounded-xl border border-white/12 bg-[#0D1424] p-1 shadow-xl">
-              {FRESHNESS_OPTIONS.map((opt) => (
-                <button
-                  key={opt.days}
-                  type="button"
-                  onClick={() => {
-                    setFilters((f) => ({ ...f, freshnessDays: opt.days }));
-                    setOpenPopover(null);
-                  }}
-                  className={`block w-full rounded-lg px-3 py-1.5 text-left text-xs ${
-                    filters.freshnessDays === opt.days ? 'bg-[#4DA3FF]/20 text-white' : 'text-slate-300 hover:bg-white/[0.06]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Skills */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setOpenPopover((p) => (p === 'skills' ? null : 'skills'))}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-[#070B14] px-3 text-xs text-slate-200 hover:border-white/25"
-          >
-            <span>Skills{filters.selectedSkills.length > 0 ? ` (${filters.selectedSkills.length})` : ''}</span>
-            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-          </button>
-          {openPopover === 'skills' && (
-            <div className="absolute left-0 top-10 z-30 w-52 rounded-xl border border-white/12 bg-[#0D1424] p-1.5 shadow-xl">
-              {POPULAR_SKILLS.map((sk) => {
-                const active = filters.selectedSkills.includes(sk);
-                return (
-                  <button
-                    key={sk}
-                    type="button"
-                    onClick={() => {
-                      setFilters((f) => ({
-                        ...f,
-                        selectedSkills: active
-                          ? f.selectedSkills.filter((s) => s !== sk)
-                          : [...f.selectedSkills, sk],
-                      }));
-                      setOpenPopover(null);
-                    }}
-                    className={`block w-full rounded-lg px-3 py-1.5 text-left text-xs ${
-                      active ? 'bg-[#36E0D0]/18 text-[#36E0D0]' : 'text-slate-300 hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    {sk}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+        {/* Instant % Match Chips */}
+        <div className="flex items-center gap-1 rounded-xl bg-[#070B14] p-0.5">
+          {MATCH_PRESETS.map((p) => {
+            const active =
+              p.value === 0
+                ? filters.minMatchScore <= 30
+                : filters.minMatchScore === p.value;
+            return (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => setFilters((f) => ({ ...f, minMatchScore: p.value }))}
+                className={`h-8 rounded-lg px-2.5 font-mono text-[11px] font-semibold transition-colors ${
+                  active
+                    ? 'bg-[#55E6A5]/20 text-[#55E6A5]'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {p.label}
+              </button>
+            );
+          })}
         </div>
 
         <button
-          type="button"
-          onClick={resetFilters}
-          className="ml-auto inline-flex h-8 items-center gap-1 px-2 text-xs text-slate-400 hover:text-white"
+          type="submit"
+          disabled={isSearchingJobs}
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#4DA3FF] px-3.5 text-xs font-bold text-[#060A14] hover:bg-[#6CB5FF] disabled:opacity-60"
         >
-          <RotateCcw className="h-3 w-3" />
-          <span>Reset</span>
+          {isSearchingJobs ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}
+          <span>{isSearchingJobs ? 'Scanning…' : 'Scan Jobs'}</span>
         </button>
-      </div>
+
+        <button
+          type="button"
+          onClick={() => setFiltersPanelOpen((v) => !v)}
+          className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+            filtersPanelOpen || activeFilterChips.length > 0
+              ? 'border-[#36E0D0]/50 bg-[#36E0D0]/12 text-[#36E0D0]'
+              : 'border-white/10 bg-[#070B14] text-slate-300 hover:text-white'
+          }`}
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          <span>Filters{activeFilterChips.length > 0 ? ` (${activeFilterChips.length})` : ''}</span>
+        </button>
+      </form>
+
+      {/* Removable active filter pills (ONLY rendered when active) */}
+      {activeFilterChips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {activeFilterChips.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={chip.onRemove}
+              className="inline-flex items-center gap-1 rounded-full border border-[#4DA3FF]/35 bg-[#4DA3FF]/12 px-2.5 py-0.5 text-[10px] font-semibold text-[#B9DBFF] hover:border-rose-400/50 hover:text-rose-200"
+            >
+              <span>{chip.label}</span>
+              <X className="h-2.5 w-2.5" />
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="ml-1 inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-white"
+          >
+            <RotateCcw className="h-2.5 w-2.5" /> Reset
+          </button>
+        </div>
+      )}
+
+      {/* Collapsible Drawer: Filters | Platforms & ATS | Paste JD */}
+      {filtersPanelOpen && (
+        <div className="animate-panel-enter space-y-3 rounded-2xl border border-white/12 bg-[#0D1526]/98 p-4 shadow-2xl">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] pb-2.5">
+            <div className="flex gap-1">
+              {[
+                { id: 'filters' as const, label: 'Filters' },
+                { id: 'platforms' as const, label: `Platforms & ATS (${connectedPlatforms.length})` },
+                { id: 'paste-jd' as const, label: 'Paste External JD' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setPanelTab(tab.id)}
+                  className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors ${
+                    panelTab === tab.id ? 'bg-white/12 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setFiltersPanelOpen(false)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {panelTab === 'filters' && (
+            <div className="space-y-3 text-xs">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-400">Work Mode</span>
+                  <select
+                    value={filters.workMode}
+                    onChange={(e) => setFilters((f) => ({ ...f, workMode: e.target.value as 'All' | WorkMode }))}
+                    className="h-8 w-full rounded-lg border border-white/10 bg-[#070B14] px-2.5 text-xs text-white"
+                  >
+                    {WORK_MODES.map((m) => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-400">Level</span>
+                  <select
+                    value={filters.roleLevel}
+                    onChange={(e) => setFilters((f) => ({ ...f, roleLevel: e.target.value as 'All' | RoleLevel }))}
+                    className="h-8 w-full rounded-lg border border-white/10 bg-[#070B14] px-2.5 text-xs text-white"
+                  >
+                    {ROLE_LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-400">Region</span>
+                  <select
+                    value={filters.country}
+                    onChange={(e) => setFilters((f) => ({ ...f, country: e.target.value }))}
+                    className="h-8 w-full rounded-lg border border-white/10 bg-[#070B14] px-2.5 text-xs text-white"
+                  >
+                    {['All', 'India', 'International'].map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-400">Posted</span>
+                  <select
+                    value={filters.freshnessDays}
+                    onChange={(e) => setFilters((f) => ({ ...f, freshnessDays: Number(e.target.value) }))}
+                    className="h-8 w-full rounded-lg border border-white/10 bg-[#070B14] px-2.5 text-xs text-white"
+                  >
+                    {FRESHNESS_OPTIONS.map((o) => <option key={o.days} value={o.days}>{o.label}</option>)}
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <label className="flex items-center gap-2 text-[11px] text-slate-300">
+                  <span>Min Match:</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={90}
+                    step={5}
+                    value={filters.minMatchScore}
+                    onChange={(e) => setFilters((f) => ({ ...f, minMatchScore: Number(e.target.value) }))}
+                    className="w-24 accent-[#55E6A5]"
+                  />
+                  <span className="font-mono font-bold text-[#55E6A5]">{filters.minMatchScore}%</span>
+                </label>
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                  <span>Notice:</span>
+                  <select
+                    value={filters.noticePeriod || 'Any'}
+                    onChange={(e) => setFilters((f) => ({ ...f, noticePeriod: e.target.value as NoticePeriodOption }))}
+                    className="h-7 rounded-md border border-white/10 bg-[#070B14] px-2 text-[11px] text-white"
+                  >
+                    {NOTICE_PERIODS.map((np) => <option key={np} value={np}>{np}</option>)}
+                  </select>
+                </label>
+                {[
+                  { key: 'hideUndisclosedSalary' as const, label: 'Disclosed salary' },
+                  { key: 'antiGhostOnly' as const, label: 'Direct ATS only' },
+                  { key: 'equityOnly' as const, label: 'ESOP / Equity' },
+                  { key: 'visaOnly' as const, label: 'Visa sponsorship' },
+                ].map((tog) => (
+                  <label key={tog.key} className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(filters[tog.key])}
+                      onChange={(e) => setFilters((f) => ({ ...f, [tog.key]: e.target.checked }))}
+                      className="accent-[#4DA3FF]"
+                    />
+                    <span>{tog.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {panelTab === 'platforms' && (
+            <div className="space-y-3 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-[11px] text-slate-400">Included in Scan:</span>
+                {CONNECTABLE_PLATFORMS.map((p) => {
+                  const on = connectedPlatforms.includes(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => toggleConnectedPlatform(p.id)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                        on
+                          ? 'border-[#36E0D0]/50 bg-[#36E0D0]/15 text-[#36E0D0]'
+                          : 'border-white/10 bg-white/[0.03] text-slate-400'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+                <span className="ml-auto font-mono text-[10px] text-slate-500">
+                  {savedWatchlist.length} watchlist boards
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <select
+                  value={atsProvider}
+                  onChange={(e) => setAtsProvider(e.target.value as AtsProvider)}
+                  className="h-8 rounded-lg border border-white/12 bg-[#070B14] px-2.5 text-xs text-white"
+                >
+                  <option value="greenhouse">Greenhouse</option>
+                  <option value="lever">Lever</option>
+                  <option value="ashby">Ashby</option>
+                </select>
+                <input
+                  value={atsSlug}
+                  onChange={(e) => setAtsSlug(e.target.value)}
+                  placeholder="Company board handle (e.g. stripe)"
+                  className="h-8 min-w-[160px] flex-1 rounded-lg border border-white/12 bg-[#070B14] px-3 text-xs text-white"
+                />
+                <button
+                  type="button"
+                  disabled={isSearchingJobs || !atsSlug.trim()}
+                  onClick={() => void fetchAtsBoardJobs(atsProvider, atsSlug.trim(), searchInput)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#36E0D0] px-3 text-xs font-bold text-[#060A14] disabled:opacity-50"
+                >
+                  <Building2 className="h-3.5 w-3.5" />
+                  <span>Import Board</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {SUGGESTED_ATS_BOARDS.map((preset) => (
+                    <button
+                      key={`${preset.provider}-${preset.slug}`}
+                      type="button"
+                      onClick={() => void fetchAtsBoardJobs(preset.provider, preset.slug)}
+                      className="rounded-md border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10px] text-slate-300 hover:border-[#36E0D0]/45 hover:text-white"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {externalPlatformLinks.map((lnk) => (
+                    <a
+                      key={lnk.id}
+                      href={lnk.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:border-[#4DA3FF]/45"
+                    >
+                      <span>{lnk.label}</span>
+                      <ExternalLink className="h-2.5 w-2.5 text-[#36E0D0]" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {panelTab === 'paste-jd' && (
+            <form onSubmit={handleImportExternalJd} className="space-y-2.5">
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <input required value={extCompany} onChange={(e) => setExtCompany(e.target.value)} placeholder="Company *" className="h-8 rounded-lg border border-white/12 bg-[#070B14] px-2.5 text-xs text-white" />
+                <input required value={extRole} onChange={(e) => setExtRole(e.target.value)} placeholder="Role title *" className="h-8 rounded-lg border border-white/12 bg-[#070B14] px-2.5 text-xs text-white" />
+                <input value={extLocation} onChange={(e) => setExtLocation(e.target.value)} placeholder="Location" className="h-8 rounded-lg border border-white/12 bg-[#070B14] px-2.5 text-xs text-white" />
+                <input value={extUrl} onChange={(e) => setExtUrl(e.target.value)} placeholder="Job URL (optional)" className="h-8 rounded-lg border border-white/12 bg-[#070B14] px-2.5 text-xs text-white" />
+              </div>
+              <textarea rows={3} value={extJdText} onChange={(e) => setExtJdText(e.target.value)} placeholder="Paste the job description from LinkedIn, Naukri, or Indeed…" className="w-full rounded-lg border border-white/12 bg-[#070B14] p-2.5 text-xs text-slate-200" />
+              <div className="flex justify-end">
+                <button type="submit" className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#9275FF] px-4 text-xs font-bold text-[#060A14]">
+                  <ClipboardPaste className="h-3.5 w-3.5" />
+                  <span>Import &amp; Tailor</span>
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+
+      {jobSearchError && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-400/35 bg-amber-400/10 px-3 py-2 text-[11px] text-amber-200">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{jobSearchError}</span>
+        </div>
+      )}
+      {jobWarnings.length > 0 && (
+        <p className="text-[10px] text-slate-400">{jobWarnings.join(' ')}</p>
+      )}
     </div>
   );
 
-  // MOBILE: Focused Interactive Card Stack
+  // Mobile Swipe/Tap Deck
   if (isMobileMode) {
     const topCard = mobileStack[0] ?? null;
     const saved = topCard ? savedJobIds.includes(topCard.job.id) : false;
     const app = topCard ? appliedMap.get(topCard.job.id) : undefined;
-
     return (
-      <div className="flex flex-col gap-4">
-        {filterBar}
+      <div className="flex flex-col gap-3">
+        {compactToolbar}
         {!topCard ? (
           <div className="rounded-2xl border border-white/[0.08] bg-[#101827]/72 p-8 text-center">
-            <p className="font-display text-base font-bold text-white">You&apos;re caught up</p>
+            <p className="font-display text-base font-bold text-white">Deck complete</p>
             <div className="mt-4 flex justify-center gap-2">
-              <button type="button" onClick={resetSkippedJobs} className="h-9 rounded-lg bg-[#4DA3FF] px-4 text-xs font-semibold text-[#060A14]">
-                Restore deck
-              </button>
-              <button type="button" onClick={resetFilters} className="h-9 rounded-lg border border-white/12 px-4 text-xs text-slate-200">
-                Reset filters
-              </button>
+              <button type="button" onClick={resetSkippedJobs} className="h-9 rounded-lg bg-[#4DA3FF] px-4 text-xs font-bold text-[#060A14]">Restore Deck</button>
+              <button type="button" onClick={resetFilters} className="h-9 rounded-lg border border-white/12 px-4 text-xs text-slate-200">Reset Filters</button>
             </div>
           </div>
         ) : (
-          <div className="flex flex-col gap-4 rounded-3xl border border-white/[0.1] bg-[#101827]/85 p-5 shadow-2xl backdrop-blur-xl">
+          <div className="flex flex-col gap-3.5 rounded-3xl border border-white/[0.1] bg-[#101827]/88 p-5 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-3">
                 <CompanyMark company={topCard.job.company} monogram={topCard.job.monogram} accentColor={topCard.job.accentColor} size="lg" />
                 <div>
-                  <p className="font-mono text-[11px] text-slate-400">1 of {mobileStack.length} matched</p>
-                  <h3 className="font-display text-xl font-bold text-white">{topCard.job.company}</h3>
-                  <p className="text-sm text-slate-300">{topCard.job.role}</p>
+                  <h3 className="font-display text-lg font-bold text-white">{topCard.job.company}</h3>
+                  <p className="text-xs text-slate-300">{topCard.job.role}</p>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {topCard.job.workMode} · {topCard.job.location}
+                  </p>
                 </div>
               </div>
-              <div className="text-right font-mono tabular-nums">
-                <div className="text-lg font-bold text-[#55E6A5]">{topCard.match.total}%</div>
-                <div className="text-[10px] text-slate-400">Fit</div>
-              </div>
+              <span className={`rounded-lg border px-2 py-1 font-mono text-sm font-bold ${fitTone(topCard.match.total)}`}>
+                {topCard.match.total}%
+              </span>
             </div>
-            <p className="border-y border-white/[0.06] py-2.5 text-xs text-slate-300">
-              <strong className="font-mono text-white">{formatSalaryRange(topCard.job.salaryMin, topCard.job.salaryMax, currency)}</strong> · {topCard.job.workMode} · {topCard.job.location}
+            <p className={`text-xs font-mono text-slate-200 ${salaryClass}`}>
+              {topCard.job.salaryDisclosed !== false
+                ? formatSalaryRange(topCard.job.salaryMin, topCard.job.salaryMax, currency)
+                : 'Salary undisclosed'}
             </p>
-            <p className="text-xs leading-relaxed text-slate-300">{topCard.match.explanation}</p>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => skipJob(topCard.job.id)}
-                aria-label="Skip role"
-                className="flex h-12 w-12 items-center justify-center rounded-xl border border-white/12 bg-white/[0.03] text-slate-300"
-              >
+              <button type="button" onClick={() => skipJob(topCard.job.id)} aria-label="Skip role" className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/12 text-slate-300">
                 <X className="h-5 w-5" />
               </button>
-              <button
-                type="button"
-                onClick={() => toggleSaveJob(topCard.job.id)}
-                aria-label="Save role"
-                className={`flex h-12 w-12 items-center justify-center rounded-xl border ${
-                  saved ? 'border-[#36E0D0]/50 bg-[#36E0D0]/15 text-[#36E0D0]' : 'border-white/12 bg-white/[0.03] text-slate-300'
-                }`}
-              >
+              <button type="button" onClick={() => toggleSaveJob(topCard.job.id)} aria-label="Save role" className={`flex h-11 w-11 items-center justify-center rounded-xl border ${saved ? 'border-[#36E0D0]/50 bg-[#36E0D0]/15 text-[#36E0D0]' : 'border-white/12 text-slate-300'}`}>
                 <Bookmark className="h-5 w-5" fill={saved ? 'currentColor' : 'none'} />
               </button>
               <button
                 type="button"
                 onClick={() => openPreflightForJob(topCard.job.id)}
-                className="flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-[#4DA3FF] px-4 text-xs font-bold text-[#060A14]"
+                className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#4DA3FF] px-4 text-xs font-bold text-[#060A14]"
               >
-                <Send className="h-4 w-4" />
-                <span>{app ? app.approvalStatus : 'Preview & Apply'}</span>
+                <Sparkles className="h-4 w-4" />
+                <span>{app?.appliedAt ? 'View Applied Pack' : 'Preview & 1-Click Apply'}</span>
               </button>
             </div>
           </div>
@@ -415,76 +621,121 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      {filterBar}
+    <div className="flex flex-col gap-3.5">
+      {compactToolbar}
 
-      {filteredJobs.length === 0 ? (
+      {jobFeedMode === 'live' && liveJobs.length === 0 ? (
+        <div className="rounded-2xl border border-white/[0.08] bg-[#101827]/72 p-10 text-center">
+          <Globe className="mx-auto h-7 w-7 text-[#36E0D0]" />
+          <p className="mt-2 font-display text-base font-bold text-white">Ready to match live jobs to your resume</p>
+          <p className="mt-1 text-xs text-slate-400">
+            Click Scan Jobs above — or upload your resume so the bot scores roles for you automatically.
+          </p>
+          <div className="mt-4 flex justify-center gap-2">
+            <button type="button" onClick={() => void scanAllConnectedPlatforms()} className="h-9 rounded-xl bg-[#4DA3FF] px-5 text-xs font-bold text-[#060A14]">
+              Scan Live Jobs
+            </button>
+            <button type="button" onClick={() => setImportModalOpen(true)} className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/15 px-4 text-xs font-semibold text-white">
+              <Upload className="h-3.5 w-3.5" /> Upload Resume
+            </button>
+          </div>
+        </div>
+      ) : filteredJobs.length === 0 ? (
         <div className="rounded-2xl border border-white/[0.08] bg-[#101827]/70 p-10 text-center">
-          <p className="font-display text-base font-bold text-white">No matching roles</p>
-          <button type="button" onClick={resetFilters} className="mt-4 h-9 rounded-lg bg-[#4DA3FF] px-4 text-xs font-semibold text-[#060A14]">
-            Reset filters
-          </button>
+          <p className="font-display text-base font-bold text-white">No jobs above {filters.minMatchScore}% match with current filters</p>
+          <div className="mt-4 flex justify-center gap-2">
+            <button type="button" onClick={() => setFilters((f) => ({ ...f, minMatchScore: Math.max(0, f.minMatchScore - 15) }))} className="h-9 rounded-xl bg-[#36E0D0] px-4 text-xs font-bold text-[#060A14]">
+              Lower Match %
+            </button>
+            <button type="button" onClick={resetFilters} className="h-9 rounded-xl border border-white/15 px-4 text-xs font-semibold text-white">
+              Show All Jobs
+            </button>
+          </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_420px]">
-          <div className="custom-scroll flex flex-col gap-2.5 lg:max-h-[590px] lg:overflow-y-auto lg:pr-1">
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_390px]">
+          {/* Immediately visible matched job cards */}
+          <div className="custom-scroll flex flex-col gap-2.5 lg:max-h-[calc(100vh-14.5rem)] lg:overflow-y-auto lg:pr-1">
             {filteredJobs.map(({ job, match }) => {
               const isSel = activeDesktopScored?.job.id === job.id;
               const isSaved = savedJobIds.includes(job.id);
               const existingApp = appliedMap.get(job.id);
               return (
-                <button
+                <div
                   key={job.id}
-                  type="button"
                   onClick={() => setSelectedJobId(job.id)}
-                  className={`flex w-full items-start justify-between gap-4 rounded-xl border p-4 text-left transition-all ${
-                    isSel ? 'border-[#4DA3FF]/50 bg-[#141E30]/92' : 'border-white/[0.07] bg-[#101827]/60 hover:border-white/15'
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setSelectedJobId(job.id); }}
+                  className={`flex cursor-pointer flex-col gap-2.5 rounded-xl border p-3.5 transition-all sm:flex-row sm:items-center sm:justify-between ${
+                    isSel
+                      ? 'border-[#4DA3FF]/55 bg-[#141F33]/95 shadow-lg'
+                      : 'border-white/[0.07] bg-[#101827]/70 hover:border-white/20'
                   }`}
                 >
-                  <div className="flex min-w-0 items-start gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
                     <CompanyMark company={job.company} monogram={job.monogram} accentColor={job.accentColor} />
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-400">
+                      <div className="flex flex-wrap items-center gap-x-2 text-xs">
                         <span className="font-display text-sm font-bold text-white">{job.company}</span>
-                        <span aria-hidden="true" className="text-slate-600">·</span>
-                        <span>{job.postedLabel}</span>
-                        {existingApp && (
-                          <>
-                            <span aria-hidden="true" className="text-slate-600">·</span>
-                            <span className="font-medium text-[#36E0D0]">{existingApp.approvalStatus}</span>
-                          </>
+                        {job.antiGhostVerified && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#36E0D0]">
+                            <ShieldCheck className="h-3 w-3" /> Direct
+                          </span>
+                        )}
+                        <span className="text-[10px] text-slate-500">{job.postedLabel}</span>
+                        {existingApp?.appliedAt && (
+                          <span className="text-[10px] font-semibold text-[#55E6A5]">· Applied</span>
                         )}
                       </div>
-                      <p className="mt-0.5 truncate text-sm font-medium text-slate-200">{job.role}</p>
-                      <p className="mt-1 font-mono tabular-nums text-[11px] text-slate-400">
-                        <span className="text-slate-200">{formatSalaryRange(job.salaryMin, job.salaryMax, currency)}</span>
-                        <span aria-hidden="true" className="mx-1.5 text-slate-600">·</span>
-                        <span>{job.workMode}</span>
-                        <span aria-hidden="true" className="mx-1.5 text-slate-600">·</span>
-                        <span>{job.location}</span>
+                      <p className="truncate text-xs font-medium text-slate-200">{job.role}</p>
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
+                        <span className={salaryClass}>
+                          {job.salaryDisclosed !== false
+                            ? formatSalaryRange(job.salaryMin, job.salaryMax, currency)
+                            : 'Undisclosed'}
+                        </span>
+                        {' · '}
+                        {job.workMode}
+                        {' · '}
+                        {job.location}
                       </p>
                     </div>
                   </div>
-                  <div className="flex flex-col items-end gap-1 shrink-0 font-mono tabular-nums">
-                    <span className="text-base font-bold text-[#55E6A5]">{match.total}%</span>
-                    {match.projectedJumpPercent !== null && match.projectedJumpPercent > 0 && (
-                      <span className="text-[11px] text-[#36E0D0]">+{match.projectedJumpPercent}%</span>
-                    )}
-                    {isSaved && <Bookmark className="mt-1 h-3.5 w-3.5 text-[#36E0D0]" fill="currentColor" />}
+
+                  <div className="flex shrink-0 items-center gap-2 sm:flex-col sm:items-end">
+                    <div className="flex items-center gap-1.5">
+                      {isSaved && <Bookmark className="h-3.5 w-3.5 text-[#36E0D0]" fill="currentColor" />}
+                      <span className={`rounded-lg border px-2 py-0.5 font-mono text-xs font-bold ${fitTone(match.total)}`}>
+                        {match.total}% match
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openPreflightForJob(job.id);
+                      }}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#4DA3FF] px-3 text-[11px] font-bold text-[#060A14] hover:bg-[#6CB5FF]"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      <span>{existingApp?.appliedAt ? 'View Pack' : 'Preview & Apply'}</span>
+                    </button>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
 
-          {activeDesktopScored && activeTailored && (
-            <aside className="sticky top-20 flex flex-col gap-4 rounded-2xl border border-white/[0.08] bg-[#101827]/80 p-5 backdrop-blur-xl">
+          {/* Right sticky instant preview pane */}
+          {activeDesktopScored && (
+            <aside className="sticky top-20 flex flex-col gap-3.5 rounded-2xl border border-white/[0.08] bg-[#101827]/88 p-5 backdrop-blur-xl">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="font-mono text-[11px] text-[#9275FF]">
-                    Tailored ATS Pack · {activeTailored.atsScore} Score
-                  </p>
-                  <h3 className="mt-0.5 truncate font-display text-lg font-bold text-white">
+                  <span className={`inline-block rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${fitTone(activeDesktopScored.match.total)}`}>
+                    {activeDesktopScored.match.total}% Match
+                  </span>
+                  <h3 className="mt-1.5 truncate font-display text-lg font-bold text-white">
                     {activeDesktopScored.job.company}
                   </h3>
                   <p className="truncate text-xs text-slate-300">{activeDesktopScored.job.role}</p>
@@ -492,34 +743,28 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
                 <button
                   type="button"
                   onClick={() => toggleSaveJob(activeDesktopScored.job.id)}
-                  aria-label="Toggle save job"
+                  aria-label="Save job"
                   className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 text-slate-300 hover:bg-white/[0.08]"
                 >
                   <Bookmark className="h-4 w-4" fill={savedJobIds.includes(activeDesktopScored.job.id) ? '#36E0D0' : 'none'} />
                 </button>
               </div>
 
-              <p className="text-xs leading-relaxed text-slate-300">{activeDesktopScored.match.explanation}</p>
+              <p className="line-clamp-4 text-xs leading-relaxed text-slate-300">
+                {activeDesktopScored.job.jdSummary}
+              </p>
 
-              <div className="space-y-1.5 border-y border-white/[0.06] py-3 text-xs">
-                <div>
-                  <span className="text-slate-500">Matched: </span>
-                  <span className="text-[#55E6A5]">{activeDesktopScored.match.matchedKeywords.join(' · ') || '—'}</span>
-                </div>
+              <div className="space-y-1.5 border-y border-white/[0.06] py-3 text-[11px]">
+                <p className="text-slate-200">{activeDesktopScored.match.explanation}</p>
+                <p className="text-[#55E6A5]">
+                  Matched: {activeDesktopScored.match.matchedKeywords.join(', ') || '—'}
+                </p>
                 {activeDesktopScored.match.missingKeywords.length > 0 && (
-                  <div>
-                    <span className="text-slate-500">Missing: </span>
-                    <span className="text-amber-300">{activeDesktopScored.match.missingKeywords.join(' · ')}</span>
-                  </div>
+                  <p className="text-amber-300">
+                    Missing: {activeDesktopScored.match.missingKeywords.join(', ')}
+                  </p>
                 )}
               </div>
-
-              {activeDesktopScored.job.requiresVerification && (
-                <p className="flex items-center gap-2 text-[11px] text-amber-200/90">
-                  <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                  <span>Requires {activeDesktopScored.job.verificationReason} human check during apply.</span>
-                </p>
-              )}
 
               <div className="flex flex-col gap-2">
                 <button
@@ -527,20 +772,28 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
                   onClick={() => openPreflightForJob(activeDesktopScored.job.id)}
                   className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#4DA3FF] px-4 text-xs font-bold text-[#060A14] hover:bg-[#6CB5FF]"
                 >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>Preview & One-Click Apply</span>
+                  <Sparkles className="h-4 w-4" />
+                  <span>One-Click Preview &amp; Apply</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    prepareApplicationForJob(activeDesktopScored.job.id);
-                    setActiveTab('applications');
-                  }}
-                  className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-4 text-xs font-medium text-slate-200 hover:bg-white/[0.08]"
+                  onClick={() => launchRealityCheckForJobs([activeDesktopScored.job.id])}
+                  className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-[#9275FF]/40 bg-[#9275FF]/12 px-4 text-xs font-semibold text-[#DDD6FE] hover:bg-[#9275FF]/22"
                 >
-                  <FileCheck2 className="h-3.5 w-3.5 text-[#36E0D0]" />
-                  <span>Queue in Approval Center</span>
+                  <BrainCircuit className="h-3.5 w-3.5 text-[#A78BFA]" />
+                  <span>Reality AI: Should I Apply?</span>
                 </button>
+                {activeApplyUrl && (
+                  <a
+                    href={activeApplyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-xl text-[11px] font-medium text-slate-400 hover:bg-white/[0.05] hover:text-white"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Open Original Posting</span>
+                  </a>
+                )}
               </div>
             </aside>
           )}

@@ -4,15 +4,15 @@
 
 CareerChoice is a standalone, responsive **Career Command Center Progressive Web App (PWA)** built with React, Vite, TypeScript, and Tailwind CSS. It runs locally out of the box with zero API keys required using `localStorage` persistence and illustrative preview data, while cleanly separating integration adapters for future backend services.
 
-## Five Primary Destinations
+## Five Focused Destinations
 
-1. **Home (`Command Center`)** — Current employment status, compact KPI tiles, interactive stock-market-inspired Career Journey Graph (starting from your first professional role/internship), pending approvals queue, recent discoveries, and recent activity feed.
-2. **Discovery (`AI Job Finder`)** — Filterable job catalog supporting role keywords, experience level (including Fresher and Internship), India/International region filters, work mode, compensation range, match % threshold, freshness, and manual search trigger.
-3. **Applications (`Approval Center`)** — Explicit 6-state approval workflow (`Discovered`, `Pending review`, `Approved`, `Applied`, `Rejected`, `Expired`). Applications use version-locked approval: editing an `Approved` application automatically revokes its approval and increments the version number. Marking an application as `Offer Accepted` syncs it onto the Career Journey Graph.
-4. **My Career** — Consolidated studio containing **Resume Studio**, **Portfolio Builder**, **AI Advisor**, **Interview Prep**, **Job Compare**, **Salary Insights**, and **Analytics**.
-5. **Settings & Profile** — Candidate profile, currency preference, configurable match scoring weights, discovery schedule, notification preferences (including browser push permission prompt), honest integration connection statuses, JSON export, sample data reset, and local data deletion.
+1. **Home** — Compact Career Command Center showing your live engine status, interactive Career Journey Graph (auto-updated from your uploaded resume), top resume matches, and Apply Bot queue.
+2. **Jobs** — Real live job finder backed by `/api/jobs/search` (Remotive & Arbeitnow public job boards), automatically scored against skills extracted from your uploaded resume, with clear `Live` vs `Preview` badges and official apply links.
+3. **Apply Bot** — Preview tailored ATS resume summary, cover letter, and screening answers (with optional server-side Gemini AI tailoring via `/api/bot/tailor`). One button locks the exact version, downloads a clean single-column printable ATS resume file ready to upload, logs the application, and provides the direct employer portal link.
+4. **Resume** — Upload a PDF/TXT resume, paste raw resume text, or edit skills and work history live (parsed via server-side Gemini `/api/resume/parse` when `GEMINI_API_KEY` is configured, with automatic local extraction fallback when unset).
+5. **Settings** — Profile, salary currency, configurable match weights, honest real-time engine health check (`/api/health`), JSON export, sample restore, and local data deletion.
 
-## Quick Start (Local Preview)
+## Quick Start
 
 ```bash
 npm install
@@ -23,9 +23,9 @@ Open `http://localhost:3000` in your browser.
 
 ### Scripts
 
-- `npm run dev` — Start the Vite dev server on port 3000.
-- `npm run build` — Build the production bundle into `dist/`.
-- `npm run preview` — Preview the production build locally.
+- `npm run dev` — Start the full-stack Express + Vite server (`tsx server.ts`) on port 3000.
+- `npm run build` — Build frontend (`dist/`) and bundle backend (`dist/server.js`).
+- `npm start` — Run the production server (`node dist/server.js`).
 - `npm run lint` — Run TypeScript type checking (`tsc --noEmit`).
 - `npm run clean` — Remove `dist/` build artifacts.
 

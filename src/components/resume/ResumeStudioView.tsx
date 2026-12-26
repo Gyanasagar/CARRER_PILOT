@@ -1,9 +1,24 @@
-import { useMemo, useState } from 'react';
-import { Check, Plus, ScanLine, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, FileText, Globe, Plus, Printer, ScanLine, Sparkles, Trash2, X } from 'lucide-react';
 import { useCareerStore } from '../../store/useCareerStore';
 import { formatDateRange } from '../../data/sampleData';
+import { PortfolioEditor } from '../my-career/PortfolioEditor';
+import { runAtsAuditViaAI } from '../../services/aiService';
+import type { ResumeTemplateId } from '../../types/career';
 
-export function ResumeStudioView() {
+type CareerSubTab = 'resume' | 'portfolio';
+
+const RESUME_TEMPLATES: Array<{ id: ResumeTemplateId; label: string }> = [
+  { id: 'classic-ats', label: 'Classic ATS' },
+  { id: 'modern-clean', label: 'Modern Clean' },
+  { id: 'executive', label: 'Executive' },
+];
+
+export function ResumeStudioView({
+  onNavigatePath = () => {},
+}: {
+  onNavigatePath?: (path: string) => void;
+}) {
   const {
     profile,
     updateProfile,
@@ -11,12 +26,41 @@ export function ResumeStudioView() {
     saveMilestone,
     scoredJobs,
     showToast,
+    setActiveTab,
+    resumeTracks,
+    activeTrackId,
+    saveResumeTrack,
+    switchResumeTrack,
+    deleteResumeTrack,
+    resumeTemplate,
+    setResumeTemplate,
+    resumeSubTabRequest,
+    setResumeSubTabRequest,
   } = useCareerStore();
 
+  const [subTab, setSubTab] = useState<CareerSubTab>('resume');
   const [targetJobId, setTargetJobId] = useState(scoredJobs[0]?.job.id ?? '');
   const [newSkill, setNewSkill] = useState('');
+  const [newTrackName, setNewTrackName] = useState('');
   const [scanning, setScanning] = useState(false);
-  const [scanResult, setScanResult] = useState<{ score: number; matched: number; total: number } | null>(null);
+  const [scanResult, setScanResult] = useState<{
+    score: number;
+    matched: number;
+    total: number;
+    source: 'gemini' | 'local';
+    verdict: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (resumeSubTabRequest) {
+      if (resumeSubTabRequest === 'ai-tools') {
+        setActiveTab('ai-tools');
+      } else {
+        setSubTab(resumeSubTabRequest === 'portfolio' ? 'portfolio' : 'resume');
+      }
+      setResumeSubTabRequest(null);
+    }
+  }, [resumeSubTabRequest, setResumeSubTabRequest, setActiveTab]);
 
   const targetScored = useMemo(
     () => scoredJobs.find((s) => s.job.id === targetJobId) ?? scoredJobs[0] ?? null,
@@ -31,7 +75,6 @@ export function ResumeStudioView() {
       return;
     }
     updateProfile({ coreSkills: [...profile.coreSkills, trimmed] });
-    // Auto-sync added skill onto current milestone so the graph stays synced
     const currentIdx = milestones.findIndex((m) => m.isCurrent);
     if (currentIdx >= 0) {
       const cur = milestones[currentIdx];
@@ -44,21 +87,81 @@ export function ResumeStudioView() {
     updateProfile({ coreSkills: profile.coreSkills.filter((s) => s !== skill) });
   };
 
-  const runLaserScan = () => {
+  const runLaserScan = async () => {
     if (!targetScored || scanning) return;
     setScanning(true);
     setScanResult(null);
-    window.setTimeout(() => {
-      const total = targetScored.match.matchedKeywords.length + targetScored.match.missingKeywords.length;
-      const matched = targetScored.match.matchedKeywords.length;
-      const score = Math.min(98, Math.max(72, Math.round(targetScored.match.total * 0.72 + 26)));
+    try {
+      const res = await runAtsAuditViaAI({
+        resumeSummary: profile.summary,
+        skills: profile.coreSkills,
+        jobDescription: `${targetScored.job.role} at ${targetScored.job.company}. Required: ${targetScored.job.requiredSkills.join(', ')}. ${targetScored.job.jdSummary}`,
+      });
+      const total = res.matchedKeywords.length + res.missingKeywords.length;
+      setScanResult({
+        score: res.score,
+        matched: res.matchedKeywords.length,
+        total,
+        source: res.source,
+        verdict: res.verdict,
+      });
+      showToast(`ATS scan (${res.source === 'gemini' ? 'Gemini AI' : 'Local'}): ${res.score}/100`);
+    } finally {
       setScanning(false);
-      setScanResult({ score, matched, total });
-      showToast(`ATS scan complete: ${score}/100 for ${targetScored.job.company}`);
-    }, 1100);
+    }
+  };
+
+  const handleSaveTrack = () => {
+    const label = newTrackName.trim() || `${profile.headline.slice(0, 22) || 'Track'} v${resumeTracks.length + 1}`;
+    saveResumeTrack({
+      id: `trk-${Date.now()}`,
+      label,
+      targetRole: profile.headline,
+      summary: profile.summary,
+      highlightedSkills: [...profile.coreSkills],
+      updatedAt: new Date().toISOString(),
+    });
+    setNewTrackName('');
   };
 
   return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#101827]/75 p-1">
+        <div className="flex gap-1.5">
+          {[
+            { id: 'resume' as const, label: 'Master Resume & Tracks', icon: FileText },
+            { id: 'portfolio' as const, label: 'Public Portfolio', icon: Globe },
+          ].map((t) => {
+            const Icon = t.icon;
+            const act = subTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+                  act ? 'bg-[#4DA3FF]/18 text-white ring-1 ring-[#4DA3FF]/45' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab('ai-tools')}
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold text-[#C4B5FD] hover:bg-[#9275FF]/15"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>Open AI Tools</span>
+        </button>
+      </div>
+
+      {subTab === 'portfolio' && <PortfolioEditor onNavigatePath={onNavigatePath} />}
+
+      {subTab === 'resume' && (
     <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
       {/* Left: Single-Column ATS Resume Editor */}
       <div className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#101827]/78 p-5 backdrop-blur-xl sm:p-6">
@@ -77,15 +180,93 @@ export function ResumeStudioView() {
               Edits sync immediately to your Career Journey Graph and tailored job packs.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={runLaserScan}
-            disabled={scanning}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#9275FF] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#A68EFF] disabled:opacity-60"
-          >
-            <ScanLine className="h-3.5 w-3.5" />
-            <span>{scanning ? 'Scanning…' : 'Run ATS Scan'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.04] px-3 text-xs font-medium text-slate-200 hover:bg-white/[0.08]"
+            >
+              <Printer className="h-3.5 w-3.5 text-[#36E0D0]" />
+              <span>Print / PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void runLaserScan()}
+              disabled={scanning}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#9275FF] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#A68EFF] disabled:opacity-60"
+            >
+              <ScanLine className="h-3.5 w-3.5" />
+              <span>{scanning ? 'Scanning…' : 'Run Real ATS Scan'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Multi-Resume Tracks & Template Selector */}
+        <div className="mt-4 flex flex-col gap-3 rounded-xl border border-white/[0.07] bg-[#070B14]/70 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-300">
+              Resume Tracks ({resumeTracks.length})
+            </span>
+            <div className="flex items-center gap-1">
+              {RESUME_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => setResumeTemplate(tpl.id)}
+                  className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                    resumeTemplate === tpl.id
+                      ? 'border-[#36E0D0]/50 bg-[#36E0D0]/15 text-[#36E0D0]'
+                      : 'border-white/10 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {tpl.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {resumeTracks.map((trk) => {
+              const active = trk.id === activeTrackId;
+              return (
+                <div
+                  key={trk.id}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] ${
+                    active
+                      ? 'border-[#4DA3FF]/50 bg-[#4DA3FF]/15 text-white'
+                      : 'border-white/10 bg-white/[0.03] text-slate-300'
+                  }`}
+                >
+                  <button type="button" onClick={() => switchResumeTrack(trk.id)} className="font-medium">
+                    {trk.label}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteResumeTrack(trk.id)}
+                    aria-label={`Delete ${trk.label}`}
+                    className="text-slate-500 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+            <div className="flex flex-1 items-center gap-1.5 min-w-[180px]">
+              <input
+                value={newTrackName}
+                onChange={(e) => setNewTrackName(e.target.value)}
+                placeholder="Save track (e.g. Frontend Lead)"
+                className="h-7 flex-1 rounded-md border border-white/10 bg-[#0D1424] px-2 text-[11px] text-white placeholder:text-slate-600 focus:border-[#4DA3FF] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleSaveTrack}
+                className="inline-flex h-7 items-center gap-1 rounded-md bg-white/12 px-2.5 text-[10px] font-semibold text-white hover:bg-white/20"
+              >
+                <Plus className="h-3 w-3" /> Save Track
+              </button>
+            </div>
+          </div>
         </div>
 
         <div className="mt-5 space-y-5">
@@ -136,9 +317,9 @@ export function ResumeStudioView() {
               Verified skills (auto-syncs to current milestone)
             </label>
             <div className="mb-2 flex flex-wrap gap-1.5">
-              {profile.coreSkills.map((sk) => (
+              {profile.coreSkills.map((sk, i) => (
                 <button
-                  key={sk}
+                  key={`${sk}-${i}`}
                   type="button"
                   onClick={() => handleRemoveSkill(sk)}
                   title="Remove skill"
@@ -247,8 +428,12 @@ export function ResumeStudioView() {
           <div className="rounded-xl border border-[#55E6A5]/30 bg-[#55E6A5]/10 p-3.5 text-center">
             <p className="font-mono text-2xl font-bold text-[#55E6A5]">{scanResult.score}/100</p>
             <p className="text-[11px] text-slate-200">
-              {scanResult.matched} of {scanResult.total} target keywords matched
+              {scanResult.matched} of {scanResult.total} keywords matched ·{' '}
+              <span className="font-mono text-[10px] text-[#36E0D0]">
+                {scanResult.source === 'gemini' ? 'Gemini AI' : 'Local Scan'}
+              </span>
             </p>
+            <p className="mt-1 text-[10px] text-slate-300">{scanResult.verdict}</p>
           </div>
         )}
 
@@ -260,7 +445,7 @@ export function ResumeStudioView() {
               </p>
               <p className="leading-relaxed text-slate-200">
                 {targetScored.match.matchedKeywords.map((kw, i) => (
-                  <span key={kw}>
+                  <span key={`${kw}-${i}`}>
                     <span className="inline-flex items-center gap-1">
                       <Check className="h-3 w-3 text-[#55E6A5]" />
                       {kw}
@@ -279,13 +464,15 @@ export function ResumeStudioView() {
                   Missing keywords (tap to add)
                 </p>
                 <div className="flex flex-wrap gap-1.5">
-                  {targetScored.match.missingKeywords.map((kw) => (
+                  {targetScored.match.missingKeywords.map((kw, i) => (
                     <button
-                      key={kw}
+                      key={`${kw}-${i}`}
                       type="button"
                       onClick={() => {
-                        updateProfile({ coreSkills: [...profile.coreSkills, kw] });
-                        showToast(`Added "${kw}" to resume & match profile`);
+                        if (!profile.coreSkills.some((s) => s.toLowerCase() === kw.toLowerCase())) {
+                          updateProfile({ coreSkills: [...profile.coreSkills, kw] });
+                          showToast(`Added "${kw}" to resume & match profile`);
+                        }
                       }}
                       className="inline-flex items-center gap-1 rounded-md border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] text-amber-200 hover:bg-amber-400/20"
                     >
@@ -299,6 +486,8 @@ export function ResumeStudioView() {
           </div>
         )}
       </aside>
+    </div>
+      )}
     </div>
   );
 }

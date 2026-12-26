@@ -108,6 +108,18 @@
   animation: gridDrift 28s linear infinite;
 }
 
+.privacy-blur {
+  filter: blur(6px);
+  user-select: none;
+  pointer-events: none;
+  transition: filter 180ms ease;
+}
+
+.privacy-blur-active {
+  filter: blur(0px);
+  transition: filter 180ms ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-panel-enter,
   .subtle-grid-drift {

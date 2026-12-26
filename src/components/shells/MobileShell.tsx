@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import {
-  Compass,
+  BrainCircuit,
+  FileText,
+  Globe,
   Home,
-  Layers,
   Monitor,
   Settings,
-  ShieldCheck,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -15,24 +16,26 @@ import { HomeDashboardView } from '../home/HomeDashboardView';
 import { MilestoneDetailCard } from '../common/MilestoneDetailCard';
 import { JobDiscoveryView } from '../discover/JobDiscoveryView';
 import { ApprovalCenterView } from '../applications/ApprovalCenterView';
-import { MyCareerView } from '../career/MyCareerView';
+import { ResumeStudioView } from '../resume/ResumeStudioView';
+import { AiToolsView } from '../ai-tools/AiToolsView';
 import { SettingsProfileView } from '../settings/SettingsProfileView';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 
-// Exact same 5 primary destinations — zero duplicates
 const TABS: Array<{ id: AppTab; label: string; icon: typeof Home }> = [
   { id: 'home', label: 'Home', icon: Home },
-  { id: 'discovery', label: 'Discover', icon: Compass },
-  { id: 'applications', label: 'Apps', icon: ShieldCheck },
-  { id: 'my-career', label: 'Career', icon: Layers },
+  { id: 'jobs', label: 'Jobs', icon: Globe },
+  { id: 'ai-tools', label: 'AI Tools', icon: BrainCircuit },
+  { id: 'apply-bot', label: 'Apps', icon: Sparkles },
+  { id: 'resume', label: 'Career', icon: FileText },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
 interface MobileShellProps {
   previewFrame?: boolean;
+  onNavigatePath?: (path: string) => void;
 }
 
-export function MobileShell({ previewFrame = false }: MobileShellProps) {
+export function MobileShell({ previewFrame = false, onNavigatePath = () => {} }: MobileShellProps) {
   const {
     activeTab,
     setActiveTab,
@@ -45,6 +48,8 @@ export function MobileShell({ previewFrame = false }: MobileShellProps) {
     setManageHistoryOpen,
     setImportModalOpen,
     setShellPreview,
+    privacyBlur,
+    togglePrivacyBlur,
   } = useCareerStore();
 
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -62,15 +67,27 @@ export function MobileShell({ previewFrame = false }: MobileShellProps) {
       }`}
     >
       <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#070B14]/88 px-4 backdrop-blur-md">
-        <span className="font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap">
+        <span className="whitespace-nowrap font-display text-base font-extrabold tracking-tight text-white">
           Career<span className="text-[#4DA3FF]">Choice</span>
         </span>
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={togglePrivacyBlur}
+            aria-label={privacyBlur ? 'Show salaries' : 'Blur salaries'}
+            className={`flex h-9 w-9 items-center justify-center rounded-xl border text-xs font-bold ${
+              privacyBlur
+                ? 'border-[#36E0D0]/50 bg-[#36E0D0]/15 text-[#36E0D0]'
+                : 'border-white/10 bg-white/[0.04] text-slate-300'
+            }`}
+          >
+            {privacyBlur ? '👁' : '₹'}
+          </button>
           <PWAInstallButton compact />
           <button
             type="button"
             onClick={() => setImportModalOpen(true)}
-            aria-label="Import Resume"
+            aria-label="Upload Resume"
             className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-[#4DA3FF]"
           >
             <Upload className="h-4 w-4" />
@@ -97,22 +114,22 @@ export function MobileShell({ previewFrame = false }: MobileShellProps) {
         {activeTab === 'home' && (
           <HomeDashboardView compact onMilestoneTap={() => setSheetOpen(true)} />
         )}
-        {activeTab === 'discovery' && <JobDiscoveryView isMobileMode />}
-        {activeTab === 'applications' && <ApprovalCenterView isMobileMode />}
-        {activeTab === 'my-career' && <MyCareerView />}
-        {activeTab === 'settings' && <SettingsProfileView />}
+        {activeTab === 'jobs' && <JobDiscoveryView isMobileMode />}
+        {activeTab === 'ai-tools' && <AiToolsView onNavigatePath={onNavigatePath} />}
+        {activeTab === 'apply-bot' && <ApprovalCenterView isMobileMode />}
+        {activeTab === 'resume' && <ResumeStudioView onNavigatePath={onNavigatePath} />}
+        {activeTab === 'settings' && <SettingsProfileView onNavigatePath={onNavigatePath} />}
       </main>
 
-      {/* Fixed 5-Tab Bottom Bar with Pixel-Exact Spring Indicator */}
       <nav
         aria-label="Mobile navigation"
         className={`${
           previewFrame ? 'absolute' : 'fixed'
         } bottom-0 left-0 right-0 z-30 h-16 border-t border-white/[0.08] bg-[#080D18]/94 px-1 backdrop-blur-xl`}
       >
-        <div className="relative grid h-full grid-cols-5 items-center">
+        <div className="relative grid h-full grid-cols-6 items-center">
           <div
-            className="pointer-events-none absolute left-0 top-0 flex w-1/5 justify-center transition-transform duration-300"
+            className="pointer-events-none absolute left-0 top-0 flex w-1/6 justify-center transition-transform duration-300"
             style={{
               transform: `translateX(${Math.max(0, activeIdx) * 100}%)`,
               transitionTimingFunction: 'cubic-bezier(0.16, 1, 0.3, 1)',
@@ -141,7 +158,6 @@ export function MobileShell({ previewFrame = false }: MobileShellProps) {
         </div>
       </nav>
 
-      {/* Milestone Bottom Sheet */}
       {sheetOpen && (
         <div
           className={`${
