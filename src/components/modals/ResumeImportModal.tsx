@@ -56,54 +56,50 @@ export function ResumeImportModal() {
     setErrorMsg(null);
     const lower = file.name.toLowerCase();
     const isPdf = file.type === 'application/pdf' || lower.endsWith('.pdf');
+    const isDocx =
+      file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      lower.endsWith('.docx');
     const isTxt = file.type === 'text/plain' || lower.endsWith('.txt') || lower.endsWith('.md');
+
+    if (!isPdf && !isDocx && !isTxt) {
+      setErrorMsg('Please upload a PDF, DOCX, or TXT resume file (or switch to Paste Resume Text).');
+      setParsing(false);
+      return;
+    }
 
     try {
       let res: Awaited<ReturnType<typeof parseResumeViaServer>>;
-      if (isPdf) {
-        setParseStage('Sending PDF to Gemini AI resume extractor…');
+      if (isPdf || isDocx) {
+        setParseStage(`Extracting real text from ${isPdf ? 'PDF' : 'DOCX'}…`);
         const base64Data = await fileToBase64(file);
         res = await parseResumeViaServer({
           filename: file.name,
-          mimeType: 'application/pdf',
+          mimeType: isPdf
+            ? 'application/pdf'
+            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
           base64Data,
         });
-      } else if (isTxt) {
-        setParseStage('Sending resume text to Gemini AI extractor…');
+      } else {
+        setParseStage('Analyzing resume text…');
         const text = await file.text();
         res = await parseResumeViaServer({
           filename: file.name,
           mimeType: 'text/plain',
           text,
         });
-      } else {
-        setParseStage('Reading uploaded resume…');
-        const localResult = await parseResumeFile(file);
-        loadIntoReview(localResult, 'local');
-        setParsing(false);
-        return;
       }
 
       if (res.ok) {
-        loadIntoReview(res.result, 'gemini');
-      } else if (res.code === 'GEMINI_NOT_CONFIGURED') {
-        setParseStage('Extracting resume details locally…');
-        const localResult = await parseResumeFile(file);
-        loadIntoReview(
-          {
-            ...localResult,
-            notes: [
-              'Gemini AI key is not set on this server — ran local extraction instead.',
-              ...localResult.notes,
-            ],
-          },
-          'local'
-        );
+        loadIntoReview(res.result, res.source === 'gemini' ? 'gemini' : 'local');
       } else {
         setErrorMsg(res.error);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to parse resume file.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Could not read that resume file. Try a text-based PDF/DOCX or switch to Paste Resume Text.'
+      );
     } finally {
       setParsing(false);
       setParseStage('');
@@ -119,7 +115,7 @@ export function ResumeImportModal() {
     setParsing(true);
     setErrorMsg(null);
     setPreview(null);
-    setParseStage('Extracting roles, skills, and target job titles with Gemini AI…');
+    setParseStage('Extracting roles, skills, and target job titles…');
 
     try {
       const res = await parseResumeViaServer({
@@ -128,25 +124,16 @@ export function ResumeImportModal() {
         text: trimmed,
       });
       if (res.ok) {
-        loadIntoReview(res.result, 'gemini');
-      } else if (res.code === 'GEMINI_NOT_CONFIGURED') {
+        loadIntoReview(res.result, res.source === 'gemini' ? 'gemini' : 'local');
+      } else {
         const fakeFile = new File([trimmed], 'pasted-resume.txt', { type: 'text/plain' });
         const localResult = await parseResumeFile(fakeFile);
-        loadIntoReview(
-          {
-            ...localResult,
-            notes: [
-              'Gemini AI key is not set on this server — ran local text extraction instead.',
-              ...localResult.notes,
-            ],
-          },
-          'local'
-        );
-      } else {
-        setErrorMsg(res.error);
+        loadIntoReview(localResult, 'local');
       }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to parse pasted resume.');
+    } catch {
+      const fakeFile = new File([trimmed], 'pasted-resume.txt', { type: 'text/plain' });
+      const localResult = await parseResumeFile(fakeFile);
+      loadIntoReview(localResult, 'local');
     } finally {
       setParsing(false);
       setParseStage('');
@@ -312,6 +299,7 @@ export function ResumeImportModal() {
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = '';
                       if (file) void handleFile(file);
                     }}
                   />
@@ -324,7 +312,7 @@ export function ResumeImportModal() {
                       <Upload className="h-5 w-5" />
                     </div>
                     <p className="font-display text-sm font-semibold text-white">
-                      Upload PDF, TXT, or LinkedIn &ldquo;Save to PDF&rdquo;
+                      Upload PDF, DOCX, TXT, or LinkedIn &ldquo;Save to PDF&rdquo;
                     </p>
                     <p className="max-w-xs text-xs text-slate-400">
                       You&rsquo;ll get a cross-check review screen to verify and edit every extracted field before saving.

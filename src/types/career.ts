@@ -11,7 +11,30 @@ export type CurrencyFormat = 'INR_LPA' | 'USD_K';
 
 export type WorkMode = 'Remote' | 'Hybrid' | 'Onsite';
 
-export type RoleLevel = 'Fresher' | 'Internship' | 'Mid-Level' | 'Senior' | 'Staff' | 'Lead';
+export type RoleLevel =
+  | 'Fresher'
+  | 'Internship'
+  | 'Mid-Level'
+  | 'Senior'
+  | 'Staff'
+  | 'Lead'
+  | 'Director'
+  | 'Executive';
+
+export type RoleFunction =
+  | 'All'
+  | 'Engineering'
+  | 'Product'
+  | 'Design'
+  | 'Data & AI'
+  | 'Sales & Growth'
+  | 'Marketing'
+  | 'Finance'
+  | 'Operations'
+  | 'HR & People'
+  | 'Legal'
+  | 'Support'
+  | 'Executive';
 
 export type SubmissionChannel =
   | 'Direct Employer Portal'
@@ -21,11 +44,21 @@ export type SubmissionChannel =
   | 'ATS Portal Bot — Ashby'
   | 'ATS Portal Bot — Workday';
 
-export type JobSource = 'remotive' | 'arbeitnow' | 'greenhouse' | 'lever' | 'ashby' | 'preview';
+export type JobSource = 'remotive' | 'arbeitnow' | 'remoteok' | 'jobicy' | 'greenhouse' | 'lever' | 'ashby' | 'preview';
 
-export type LivePlatformId = 'remotive' | 'arbeitnow' | 'greenhouse' | 'lever' | 'ashby';
+export type LivePlatformId = 'remotive' | 'arbeitnow' | 'remoteok' | 'jobicy' | 'greenhouse' | 'lever' | 'ashby';
 
-export type ExternalPlatformId = 'linkedin' | 'naukri' | 'indeed';
+export type ExternalPlatformId =
+  | 'naukri'
+  | 'linkedin'
+  | 'indeed'
+  | 'instahyre'
+  | 'cutshort'
+  | 'wellfound'
+  | 'internshala'
+  | 'foundit'
+  | 'glassdoor'
+  | 'yc';
 
 export interface SavedBoardWatch {
   id: string;
@@ -61,6 +94,31 @@ export interface InterviewPrepResult {
   source: 'gemini' | 'local';
   focusTip: string;
   questions: InterviewQuestionItem[];
+}
+
+export interface InterviewEvaluationResult {
+  source: 'gemini' | 'local';
+  overallScore: number;
+  relevanceScore: number;
+  structureScore: number;
+  clarityScore: number;
+  verdict: string;
+  strengths: string[];
+  improvements: string[];
+  suggestedRewrite: string;
+}
+
+export type EducationLevel = 'school' | 'college' | 'certification';
+
+export interface EducationItem {
+  id: string;
+  level: EducationLevel;
+  institution: string;
+  degree: string;
+  field: string;
+  startYear: string;
+  endYear: string;
+  highlights: string;
 }
 
 export type ApprovalStatus =
@@ -144,6 +202,14 @@ export interface ComputedMilestoneMetrics {
   absoluteDelta: number | null;
 }
 
+export interface AutoFillVault {
+  noticePeriod?: string;
+  expectedSalary?: string;
+  workAuthorization?: string;
+  currentCompany?: string;
+  preferredLocation?: string;
+}
+
 export interface ResumeProfile {
   fullName: string;
   headline: string;
@@ -152,6 +218,11 @@ export interface ResumeProfile {
   location: string;
   summary: string;
   portfolioUrl: string;
+  githubUrl?: string;
+  linkedinUrl?: string;
+  certifications?: string[];
+  languages?: string[];
+  autoFillVault?: AutoFillVault;
   coreSkills: string[];
   targetRoles?: string[];
   yearsExperience?: number;
@@ -186,6 +257,7 @@ export interface MatchedJob {
   accentColor: string;
   role: string;
   level: RoleLevel;
+  roleFunction?: Exclude<RoleFunction, 'All'>;
   employmentType: EmploymentType;
   workMode: WorkMode;
   country: string;
@@ -205,6 +277,7 @@ export interface MatchedJob {
   channel: SubmissionChannel;
   applyUrl?: string;
   source?: JobSource;
+  platformSource?: string;
   isLive?: boolean;
   requiresVerification: boolean;
   verificationReason?: 'Email OTP' | 'CAPTCHA Check';
@@ -294,6 +367,21 @@ export interface ApplicationRecord {
   recruiterEmail?: string;
   recruiterNotes?: string;
   followUpDate?: string;
+  followUpDraftSubject?: string;
+  followUpDraftBody?: string;
+  followUpCount?: number;
+  lastFollowUpSentAt?: string;
+  closedAt?: string;
+  archivedAt?: string;
+  waitExtendedUntil?: string;
+  lastReplyCheckedAt?: string;
+  interviewDate?: string;
+  platformSource?: string;
+  offeredSalaryMin?: number;
+  offeredSalaryMax?: number;
+  offeredCurrency?: CurrencyFormat;
+  offeredCompensationNotes?: string;
+  offeredAt?: string;
   applyUrl?: string;
   source?: JobSource;
   downloadedPackAt?: string | null;
@@ -307,6 +395,7 @@ export interface FilterState {
   minMatchScore: number;
   workMode: 'All' | WorkMode;
   roleLevel: 'All' | RoleLevel;
+  roleFunction?: RoleFunction;
   employmentType: 'All' | EmploymentType;
   country: string;
   state: string;
@@ -373,6 +462,7 @@ export interface PublicPortfolio {
   summary: string;
   skills: string[];
   milestones: PublicMilestoneSnapshot[];
+  education?: EducationItem[];
   caseStudies: PortfolioCaseStudy[];
   openToRoles: string[];
   contactEmail?: string;
@@ -395,11 +485,29 @@ export interface NotificationSettings {
   weeklySummary: boolean;
   monthlySummary: boolean;
   expiryAlerts: boolean;
+  followUpAfterDays?: number;
+  autoCloseAfterDays?: number;
+  closedResetHours?: number;
+  lastAutoDiscoveryAt?: string;
+  lastDigestSummary?: string;
   channels: {
     inApp: boolean;
     browserPush: boolean;
     email: boolean;
     whatsappConsent: boolean;
+    sms?: boolean;
+    telegram?: boolean;
+  };
+  contacts?: {
+    email?: string;
+    whatsapp?: string;
+    sms?: string;
+    telegramChatId?: string;
+  };
+  quietHours?: {
+    enabled: boolean;
+    start: string;
+    end: string;
   };
 }
 

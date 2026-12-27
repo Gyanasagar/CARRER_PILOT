@@ -9,6 +9,20 @@ export interface ParsedResumeResult {
   milestones: CareerMilestone[];
   extractedSkills: string[];
   notes: string[];
+  extractedText?: string;
+  draftAudit?: {
+    source: 'gemini' | 'local';
+    scoreBefore: number;
+    scoreAfter: number;
+    headline: string;
+    summaryFix: string;
+    issues: Array<{ severity: 'high' | 'medium' | 'low'; area: string; problem: string; fix: string }>;
+    matchedKeywords: string[];
+    missingKeywords: string[];
+    improvedBullets: string[];
+    extractedSkills: string[];
+    fixedResume: string;
+  };
 }
 
 /**

@@ -29,7 +29,7 @@ export function PrivacyPolicyPage({ onBack }: { onBack: () => void }) {
           <section>
             <h2 className="mb-1.5 font-display text-base font-semibold text-white">2. Server-Side AI Processing</h2>
             <p>
-              When you explicitly click AI Parse, AI Tailor, Case Study Writer, ATS Audit, or Ask My AI Twin, the relevant text payload is sent to our server route and forwarded to Gemini with <code>store: false</code> so it is not retained by the platform. API credentials remain strictly server-side.
+              When you explicitly click AI Parse, Resume Optimizer, AI Tailor, ATS Audit, or Ask My AI Twin, the relevant text payload is sent to our server route and forwarded to Gemini with <code>store: false</code> so it is not retained by the platform. API credentials remain strictly server-side.
             </p>
           </section>
           <section>

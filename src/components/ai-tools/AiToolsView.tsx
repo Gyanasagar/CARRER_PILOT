@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Bot,
@@ -17,8 +17,10 @@ import { RealityAiPanel } from '../my-career/RealityAiPanel';
 import { InterviewPrepCard } from '../my-career/InterviewPrepCard';
 import { SkillGapRoadmapCard } from '../my-career/SkillGapRoadmapCard';
 import { AiToolsHub } from '../my-career/AiToolsHub';
+import { ResumeOptimizerCard } from './ResumeOptimizerCard';
+import { AiCareerChatCard } from './AiCareerChatCard';
 
-type ToolFocus = 'reality' | 'interview' | 'roadmap' | 'ats-twin';
+type ToolFocus = 'chat' | 'optimizer' | 'reality' | 'interview' | 'roadmap' | 'ats-twin';
 
 const BRAND_PARTNERS = [
   { name: 'Greenhouse', mode: 'Direct ATS API', accent: 'text-[#55E6A5]' },
@@ -87,9 +89,23 @@ export function AiToolsView({
 }: {
   onNavigatePath?: (path: string) => void;
 }) {
-  const { setActiveTab, setResumeSubTabRequest, scanAllConnectedPlatforms, showToast } = useCareerStore();
+  const {
+    setActiveTab,
+    setResumeSubTabRequest,
+    scanAllConnectedPlatforms,
+    showToast,
+    aiToolsFocusRequest,
+    setAiToolsFocusRequest,
+  } = useCareerStore();
   const { user } = useAuth();
-  const [focus, setFocus] = useState<ToolFocus>('reality');
+  const [focus, setFocus] = useState<ToolFocus>('chat');
+
+  useEffect(() => {
+    if (aiToolsFocusRequest) {
+      setFocus(aiToolsFocusRequest);
+      setAiToolsFocusRequest(null);
+    }
+  }, [aiToolsFocusRequest, setAiToolsFocusRequest]);
 
   const toolCards = [
     {
@@ -108,14 +124,14 @@ export function AiToolsView({
     },
     {
       id: 'resume-tailor',
-      title: 'Resume Tailoring Bot',
-      desc: 'Tailors your summary, cover letter, and answers per JD with diff check.',
-      plan: 'Pro',
+      title: 'Resume Optimizer & Tailor',
+      desc: 'Upload your own or a friend’s resume — AI spots flaws & gaps and fixes them right here.',
+      plan: 'Starter',
       icon: FileText,
       accent: 'text-[#4DA3FF]',
       bg: 'from-[#4DA3FF]/12 to-transparent',
-      actionLabel: 'Open Applications',
-      onClick: () => setActiveTab('apply-bot'),
+      actionLabel: 'Optimize Below',
+      onClick: () => setFocus('optimizer'),
     },
     {
       id: 'reality-ai',
@@ -206,8 +222,10 @@ export function AiToolsView({
       <section className="space-y-3">
         <div className="flex flex-wrap gap-1.5 rounded-xl border border-white/[0.08] bg-[#101827]/75 p-1">
           {[
+            { id: 'chat' as const, label: 'AI Chat Assistant', icon: MessageSquareText },
+            { id: 'optimizer' as const, label: 'Resume Optimizer', icon: FileText },
             { id: 'reality' as const, label: 'Reality AI', icon: BrainCircuit },
-            { id: 'interview' as const, label: 'Interview Coach', icon: MessageSquareText },
+            { id: 'interview' as const, label: 'Interview Coach', icon: Bot },
             { id: 'roadmap' as const, label: 'Skill Gaps', icon: Compass },
             { id: 'ats-twin' as const, label: 'ATS Scan & AI Twin', icon: ScanLine },
           ].map((tab) => {
@@ -231,6 +249,8 @@ export function AiToolsView({
           })}
         </div>
 
+        {focus === 'chat' && <AiCareerChatCard onSwitchFocus={setFocus} />}
+        {focus === 'optimizer' && <ResumeOptimizerCard />}
         {focus === 'reality' && <RealityAiPanel />}
         {focus === 'interview' && <InterviewPrepCard />}
         {focus === 'roadmap' && <SkillGapRoadmapCard />}

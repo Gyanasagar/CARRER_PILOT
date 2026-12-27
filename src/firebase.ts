@@ -5,8 +5,14 @@ import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
-// CRITICAL: Always pass the provisioned named database ID explicitly
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const databaseId =
+  'firestoreDatabaseId' in firebaseConfig &&
+  typeof (firebaseConfig as { firestoreDatabaseId?: unknown }).firestoreDatabaseId === 'string'
+    ? (firebaseConfig as { firestoreDatabaseId: string }).firestoreDatabaseId.trim()
+    : '';
+
+// Always pass the provisioned named database ID when present in firebase-applet-config.json
+export const db = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });

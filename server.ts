@@ -4,6 +4,11 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  extractDocumentText,
+  optimizeResumeDeterministically,
+  parseResumeTextDeterministically,
+} from './server/resumeExtractor';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -86,12 +91,14 @@ function extractSkillsFromText(text: string): string[] {
   });
 }
 
-function inferRoleLevel(title: string): 'Fresher' | 'Internship' | 'Mid-Level' | 'Senior' | 'Staff' | 'Lead' {
+function inferRoleLevel(title: string): 'Fresher' | 'Internship' | 'Mid-Level' | 'Senior' | 'Staff' | 'Lead' | 'Director' | 'Executive' {
   const t = title.toLowerCase();
+  if (/\b(ceo|chief |cfo|cto|coo|cmo|managing director|president|founder|co-founder|general manager)\b/.test(t)) return 'Executive';
+  if (/\b(vp\b|vice president|director|head of |svp|evp)\b/.test(t)) return 'Director';
   if (t.includes('intern')) return 'Internship';
-  if (t.includes('junior') || t.includes('entry') || t.includes('fresher') || t.includes('grad')) return 'Fresher';
-  if (t.includes('staff') || t.includes('principal')) return 'Staff';
-  if (t.includes('lead') || t.includes('head') || t.includes('manager')) return 'Lead';
+  if (t.includes('junior') || t.includes('entry') || t.includes('fresher') || t.includes('grad') || t.includes('trainee')) return 'Fresher';
+  if (t.includes('staff') || t.includes('principal') || t.includes('architect')) return 'Staff';
+  if (t.includes('lead') || t.includes('manager') || t.includes('supervisor')) return 'Lead';
   if (t.includes('senior') || t.includes('sr.') || t.includes('sr ')) return 'Senior';
   return 'Mid-Level';
 }
@@ -135,6 +142,12 @@ function daysAgoLabel(dateStr: string | undefined): { label: string; days: numbe
   return { label: `${diffDays}d ago`, days: Math.min(30, diffDays) };
 }
 
+let geminiQuotaCooldownUntil = 0;
+
+function isGeminiCoolingDown(): boolean {
+  return Date.now() < geminiQuotaCooldownUntil;
+}
+
 function extractGeminiError(err: unknown): { status: number; message: string } {
   const e = err as { status?: number; code?: number; message?: string };
   const msg = e?.message || 'Upstream AI service error';
@@ -145,14 +158,65 @@ function extractGeminiError(err: unknown): { status: number; message: string } {
   if (status === 400 && /API_KEY/i.test(msg)) {
     return { status: 400, message: 'Invalid Gemini API key. Check your API key in Settings > Secrets.' };
   }
-  if (status === 429 || /RESOURCE_EXHAUSTED/i.test(msg)) {
-    return { status: 429, message: 'Gemini API quota exceeded. Please try again shortly or check your billing key.' };
+  if (status === 429 || /RESOURCE_EXHAUSTED|AI_TIMEOUT/i.test(msg)) {
+    geminiQuotaCooldownUntil = Date.now() + 60_000;
+    return { status: 429, message: 'Gemini API quota exceeded. Using instant local mode while quota resets.' };
   }
   return { status: Math.min(599, Math.max(400, status)), message: msg.slice(0, 280) };
 }
 
+function withAiTimeout<T>(promise: Promise<T>, ms = 4500): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('AI_TIMEOUT')), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Baseline HTTP security headers
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+  next();
+});
+
+// Lightweight in-memory sliding-window rate limiter for /api/* routes
+const apiRateBuckets = new Map<string, { count: number; resetAt: number }>();
+app.use('/api', (req, res, next) => {
+  if (req.path === '/health' || req.path === '/notifications/status') {
+    next();
+    return;
+  }
+  const now = Date.now();
+  const windowMs = 60_000;
+  const maxRequests = req.path.startsWith('/ai/') || req.path.startsWith('/resume/') ? 30 : 60;
+  const key = `${req.ip || 'local'}:${req.path.split('/')[1] || 'api'}`;
+  const bucket = apiRateBuckets.get(key);
+  if (!bucket || now > bucket.resetAt) {
+    apiRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+  } else {
+    bucket.count += 1;
+    if (bucket.count > maxRequests) {
+      res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+      return;
+    }
+  }
+  next();
+});
+
 app.use(express.json({ limit: '10mb' }));
 
 // Health endpoint so the UI honestly reports live server engine capabilities
@@ -162,11 +226,56 @@ app.get('/api/health', (_req: Request, res: Response) => {
     status: 'ok',
     aiConfigured,
     model: aiConfigured ? 'gemini-helium' : null,
-    jobSources: ['remotive', 'arbeitnow', 'greenhouse', 'lever', 'ashby'],
+    jobSources: ['remotive', 'arbeitnow', 'remoteok', 'jobicy', 'greenhouse', 'lever', 'ashby'],
   });
 });
 
-// Server-side Gemini Resume Parser (accepts plain text or base64 PDF)
+// Fast server-side plain text extraction for PDF, DOCX, and TXT uploads (zero AI quota required)
+app.post('/api/resume/extract-text', async (req: Request, res: Response) => {
+  const { filename, mimeType, text, base64Data } = req.body ?? {};
+  const safeName = typeof filename === 'string' && filename.trim() ? filename.trim().slice(0, 140) : 'resume';
+  const safeMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : 'text/plain';
+  const safeText = typeof text === 'string' ? text.trim().slice(0, 80_000) : '';
+  const safeBase64 = typeof base64Data === 'string' ? base64Data.trim() : '';
+
+  if (!safeText && !safeBase64) {
+    res.status(400).json({ error: 'Upload a PDF, DOCX, or TXT file, or paste your resume text.' });
+    return;
+  }
+  if (safeBase64.length > 8_500_000) {
+    res.status(413).json({ error: 'Uploaded file is too large (max ~6 MB).' });
+    return;
+  }
+
+  try {
+    const extracted = await extractDocumentText({
+      filename: safeName,
+      mimeType: safeMime,
+      text: safeText,
+      base64Data: safeBase64,
+    });
+    if (!extracted.text || extracted.text.length < 15) {
+      res.status(400).json({
+        code: 'NO_READABLE_TEXT',
+        error: 'No readable text found in this file (it may be a scanned image). Please paste the text or export a text-based PDF/DOCX.',
+      });
+      return;
+    }
+    res.json({
+      text: extracted.text.slice(0, 40_000),
+      method: extracted.method,
+      pages: extracted.pages,
+      filename: safeName,
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Could not read text from the uploaded file.',
+    });
+  }
+});
+
+// Server-side Resume Parser: always extracts real PDF/DOCX/TXT text first,
+// then enhances with Gemini if fast & available — otherwise returns instant deterministic parse.
 app.post('/api/resume/parse', async (req: Request, res: Response) => {
   const { filename, mimeType, text, base64Data } = req.body ?? {};
   const safeName = typeof filename === 'string' && filename.trim() ? filename.trim().slice(0, 140) : 'resume';
@@ -179,12 +288,15 @@ app.post('/api/resume/parse', async (req: Request, res: Response) => {
     return;
   }
 
+  const lowerName = safeName.toLowerCase();
   const allowedMimes = new Set([
     'application/pdf',
     'text/plain',
+    'text/markdown',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   ]);
-  if (!allowedMimes.has(safeMime)) {
+  const allowedExt = lowerName.endsWith('.pdf') || lowerName.endsWith('.docx') || lowerName.endsWith('.txt') || lowerName.endsWith('.md');
+  if (!allowedMimes.has(safeMime) && !allowedExt) {
     res.status(400).json({ error: 'Unsupported file type. Upload PDF, DOCX, or TXT.' });
     return;
   }
@@ -194,12 +306,65 @@ app.post('/api/resume/parse', async (req: Request, res: Response) => {
     return;
   }
 
+  // Step 1: Always extract real readable text deterministically (< 500ms, zero quota)
+  let extractedText = safeText;
+  let extractMethod: 'pdf-text' | 'docx-text' | 'plain-text' = 'plain-text';
+  try {
+    const docOut = await extractDocumentText({
+      filename: safeName,
+      mimeType: safeMime,
+      text: safeText,
+      base64Data: safeBase64,
+    });
+    extractedText = docOut.text;
+    extractMethod = docOut.method;
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Unable to read this resume file.',
+    });
+    return;
+  }
+
+  if (!extractedText || extractedText.length < 20) {
+    res.status(400).json({
+      code: 'NO_READABLE_TEXT',
+      error: 'No readable text layer found in this file (it may be a scanned image). Please paste your resume text or upload a text-based PDF/DOCX.',
+    });
+    return;
+  }
+
+  const computeDraftAudit = (targetRole?: string) => {
+    const out = optimizeResumeDeterministically({
+      resumeText: extractedText,
+      targetRole: targetRole || undefined,
+    });
+    return { source: 'local' as const, ...out };
+  };
+
+  const instantFallback = (reasonNote: string) => {
+    const parsed = parseResumeTextDeterministically(extractedText, safeName);
+    const draftAudit = computeDraftAudit(parsed.profilePatch.targetRoles?.[0]);
+    return res.json({
+      source: 'server-parser',
+      extractMethod,
+      extractedText: extractedText.slice(0, 30_000),
+      result: {
+        ...parsed,
+        extractedText: extractedText.slice(0, 30_000),
+        draftAudit,
+        notes: [reasonNote, ...parsed.notes].slice(0, 4),
+      },
+    });
+  };
+
+  // Step 2: Optional Gemini enrichment bounded to 7.5s
   const ai = getGeminiClient();
   if (!ai) {
-    res.status(503).json({
-      code: 'GEMINI_NOT_CONFIGURED',
-      error: 'Server Gemini AI key is not configured in this environment. Use local extraction or configure GEMINI_API_KEY in Settings > Secrets.',
-    });
+    instantFallback('Parsed cleanly on server (cloud AI key not configured).');
+    return;
+  }
+  if (isGeminiCoolingDown()) {
+    instantFallback('Cloud AI is busy — parsed your real resume text instantly on the server.');
     return;
   }
 
@@ -214,71 +379,62 @@ app.post('/api/resume/parse', async (req: Request, res: Response) => {
       '5. Set salary to null unless an explicit salary appears in the resume.',
       '6. Extract specific searchable technical/domain skills into coreSkills (max 18) and ideal next job titles into targetRoles (3 concise titles).',
       `Filename: ${safeName}`,
+      '',
+      'RESUME TEXT:',
+      extractedText.slice(0, 28_000),
     ].join('\n');
 
-    const input: Array<
-      | { type: 'text'; text: string }
-      | { type: 'document'; mime_type: string; data: string }
-    > = [];
-
-    if (safeMime === 'application/pdf' && safeBase64) {
-      input.push({ type: 'document', mime_type: 'application/pdf', data: safeBase64 });
-      input.push({ type: 'text', text: prompt });
-    } else if (safeText) {
-      input.push({ type: 'text', text: `${prompt}\n\nRESUME TEXT:\n${safeText}` });
-    } else {
-      res.status(400).json({ error: 'DOCX binary uploads require readable text extraction first; please upload a PDF or paste the resume text.' });
-      return;
-    }
-
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input,
-      store: false,
-      generation_config: { thinking_level: 'low' },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            fullName: { type: 'string' },
-            headline: { type: 'string' },
-            email: { type: 'string' },
-            phone: { type: 'string' },
-            location: { type: 'string' },
-            summary: { type: 'string' },
-            coreSkills: { type: 'array', items: { type: 'string' } },
-            targetRoles: { type: 'array', items: { type: 'string' } },
-            yearsExperience: { type: 'number' },
-            milestones: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  company: { type: 'string' },
-                  role: { type: 'string' },
-                  employmentType: {
-                    type: 'string',
-                    enum: ['Internship', 'Full-time', 'Contract', 'Freelance'],
+    const interaction = await withAiTimeout(
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: [{ type: 'text', text: prompt }],
+        store: false,
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              fullName: { type: 'string' },
+              headline: { type: 'string' },
+              email: { type: 'string' },
+              phone: { type: 'string' },
+              location: { type: 'string' },
+              summary: { type: 'string' },
+              coreSkills: { type: 'array', items: { type: 'string' } },
+              targetRoles: { type: 'array', items: { type: 'string' } },
+              yearsExperience: { type: 'number' },
+              milestones: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    company: { type: 'string' },
+                    role: { type: 'string' },
+                    employmentType: {
+                      type: 'string',
+                      enum: ['Internship', 'Full-time', 'Contract', 'Freelance'],
+                    },
+                    startDate: { type: 'string' },
+                    endDate: { type: 'string' },
+                    isCurrent: { type: 'boolean' },
+                    location: { type: 'string' },
+                    skills: { type: 'array', items: { type: 'string' } },
+                    responsibilities: { type: 'array', items: { type: 'string' } },
+                    projects: { type: 'array', items: { type: 'string' } },
+                    insight: { type: 'string' },
                   },
-                  startDate: { type: 'string' },
-                  endDate: { type: 'string' },
-                  isCurrent: { type: 'boolean' },
-                  location: { type: 'string' },
-                  skills: { type: 'array', items: { type: 'string' } },
-                  responsibilities: { type: 'array', items: { type: 'string' } },
-                  projects: { type: 'array', items: { type: 'string' } },
-                  insight: { type: 'string' },
+                  required: ['company', 'role', 'employmentType', 'startDate', 'isCurrent'],
                 },
-                required: ['company', 'role', 'employmentType', 'startDate', 'isCurrent'],
               },
             },
+            required: ['fullName', 'coreSkills', 'targetRoles', 'milestones'],
           },
-          required: ['fullName', 'coreSkills', 'targetRoles', 'milestones'],
         },
-      },
-    });
+      }),
+      4500
+    );
 
     const rawJson = interaction.output_text?.trim() || '{}';
     const data = JSON.parse(rawJson) as {
@@ -319,7 +475,6 @@ app.post('/api/resume/parse', async (req: Request, res: Response) => {
           m.employmentType === 'Internship' || m.employmentType === 'Contract' || m.employmentType === 'Freelance'
             ? m.employmentType
             : 'Full-time';
-        // Assign honest undisclosed salary (null) so the user can enter private numbers
         return {
           id: `gem-${Date.now()}-${idx}`,
           company: m.company.trim().slice(0, 60),
@@ -359,34 +514,42 @@ app.post('/api/resume/parse', async (req: Request, res: Response) => {
       ? data.targetRoles.filter((r) => typeof r === 'string' && r.trim()).slice(0, 4)
       : [];
 
+    const detBaseline = parseResumeTextDeterministically(extractedText, safeName);
+    const draftAudit = computeDraftAudit(targetRoles[0] || detBaseline.profilePatch.targetRoles?.[0]);
+
     res.json({
       source: 'gemini',
+      extractMethod,
+      extractedText: extractedText.slice(0, 30_000),
       result: {
         sourceLabel: safeName,
         confidence: 95,
+        extractedText: extractedText.slice(0, 30_000),
+        draftAudit,
         profilePatch: {
-          fullName: typeof data.fullName === 'string' && data.fullName.trim() ? data.fullName.trim() : undefined,
-          headline: typeof data.headline === 'string' && data.headline.trim() ? data.headline.trim() : undefined,
-          email: typeof data.email === 'string' && data.email.trim() ? data.email.trim() : undefined,
-          phone: typeof data.phone === 'string' && data.phone.trim() ? data.phone.trim() : undefined,
-          location: typeof data.location === 'string' && data.location.trim() ? data.location.trim() : undefined,
-          summary: typeof data.summary === 'string' && data.summary.trim() ? data.summary.trim() : undefined,
-          coreSkills: coreSkills.length > 0 ? coreSkills : undefined,
-          targetRoles,
-          yearsExperience: typeof data.yearsExperience === 'number' ? data.yearsExperience : undefined,
+          ...detBaseline.profilePatch,
+          fullName: typeof data.fullName === 'string' && data.fullName.trim() ? data.fullName.trim() : detBaseline.profilePatch.fullName,
+          headline: typeof data.headline === 'string' && data.headline.trim() ? data.headline.trim() : detBaseline.profilePatch.headline,
+          email: typeof data.email === 'string' && data.email.trim() ? data.email.trim() : detBaseline.profilePatch.email,
+          phone: typeof data.phone === 'string' && data.phone.trim() ? data.phone.trim() : detBaseline.profilePatch.phone,
+          location: typeof data.location === 'string' && data.location.trim() ? data.location.trim() : detBaseline.profilePatch.location,
+          summary: typeof data.summary === 'string' && data.summary.trim() ? data.summary.trim() : detBaseline.profilePatch.summary,
+          coreSkills: coreSkills.length > 0 ? coreSkills : detBaseline.profilePatch.coreSkills,
+          targetRoles: targetRoles.length > 0 ? targetRoles : detBaseline.profilePatch.targetRoles,
+          yearsExperience: typeof data.yearsExperience === 'number' ? data.yearsExperience : detBaseline.profilePatch.yearsExperience,
         },
-        milestones: validMilestones,
-        extractedSkills: coreSkills,
+        milestones: validMilestones.length > 0 ? validMilestones : detBaseline.milestones,
+        extractedSkills: coreSkills.length > 0 ? coreSkills : detBaseline.extractedSkills,
         notes: [
-          `Parsed ${validMilestones.length} work milestones from "${safeName}" using Gemini AI.`,
-          `Extracted ${coreSkills.length} verified skills and ${targetRoles.length} target role queries for live job matching.`,
+          `Parsed ${(validMilestones.length > 0 ? validMilestones : detBaseline.milestones).length} work milestones from "${safeName}" using Gemini AI.`,
+          `Auto-saved draft Resume Audit (${draftAudit.scoreBefore} → ${draftAudit.scoreAfter}) and Auto-Fill Vault details.`,
           'Education entries were excluded so the graph starts at your first job or internship.',
         ],
       },
     });
   } catch (err) {
-    const info = extractGeminiError(err);
-    res.status(info.status).json({ error: info.message });
+    extractGeminiError(err);
+    instantFallback('Cloud AI took too long or hit quota — parsed your real resume text cleanly on the server.');
   }
 });
 
@@ -985,59 +1148,90 @@ app.post('/api/ai/twin', async (req: Request, res: Response) => {
     return;
   }
 
+  // Defense-in-depth: explicitly construct public-only fields so salary can never leak
+  const publicSafe = {
+    fullName: String(portfolio.fullName).slice(0, 80),
+    headline: String(portfolio.headline || '').slice(0, 140),
+    location: String(portfolio.location || '').slice(0, 80),
+    summary: String(portfolio.summary || '').slice(0, 800),
+    skills: Array.isArray(portfolio.skills) ? portfolio.skills.slice(0, 20).map(String) : [],
+    openToRoles: Array.isArray(portfolio.openToRoles) ? portfolio.openToRoles.slice(0, 6).map(String) : [],
+    experience: Array.isArray(portfolio.milestones)
+      ? portfolio.milestones.slice(0, 8).map((m: Record<string, unknown>) => ({
+          company: String(m.company || ''),
+          role: String(m.role || ''),
+          startDate: String(m.startDate || ''),
+          endDate: m.endDate ? String(m.endDate) : 'Present',
+          skills: Array.isArray(m.skills) ? m.skills.slice(0, 8).map(String) : [],
+          responsibilities: Array.isArray(m.responsibilities) ? m.responsibilities.slice(0, 4).map(String) : [],
+        }))
+      : [],
+    caseStudies: Array.isArray(portfolio.caseStudies)
+      ? portfolio.caseStudies.slice(0, 5).map((c: Record<string, unknown>) => ({
+          title: String(c.title || ''),
+          company: String(c.company || ''),
+          outcome: String(c.outcome || ''),
+        }))
+      : [],
+  };
+
+  const buildLocalTwinAnswer = (): string => {
+    const q = safeQuestion.toLowerCase();
+    if (/salary|ctc|compensation|pay|expect/.test(q)) {
+      return 'Private compensation details are not shared publicly on this portfolio.';
+    }
+    if (/skill|stack|tech|tool/.test(q)) {
+      return publicSafe.skills.length > 0
+        ? `${publicSafe.fullName}'s published strengths include ${publicSafe.skills.slice(0, 8).join(', ')}.`
+        : `${publicSafe.fullName} has not listed individual skills publicly yet.`;
+    }
+    if (/open|role|availab|hire|looking/.test(q)) {
+      return publicSafe.openToRoles.length > 0
+        ? `${publicSafe.fullName} is currently open to: ${publicSafe.openToRoles.join(', ')}.`
+        : `${publicSafe.fullName} focuses on ${publicSafe.headline || 'roles aligned with the experience above'}.`;
+    }
+    if (/project|impact|build|outcome|case/.test(q)) {
+      if (publicSafe.caseStudies.length > 0) {
+        const top = publicSafe.caseStudies[0];
+        return `A featured highlight is "${top.title}"${top.company ? ` (${top.company})` : ''}: ${top.outcome || 'delivered strong measurable impact.'}`;
+      }
+      if (publicSafe.experience.length > 0) {
+        const latest = publicSafe.experience[publicSafe.experience.length - 1];
+        return `Most recently, ${publicSafe.fullName} served as ${latest.role} at ${latest.company} (${latest.startDate}–${latest.endDate}).`;
+      }
+    }
+    const latestRole = publicSafe.experience.length > 0
+      ? ` Most recently: ${publicSafe.experience[publicSafe.experience.length - 1].role} at ${publicSafe.experience[publicSafe.experience.length - 1].company}.`
+      : '';
+    return `${publicSafe.fullName} — ${publicSafe.headline || 'CareerChoice Candidate'}. ${publicSafe.summary.slice(0, 260)}${latestRole}`.trim();
+  };
+
   const ai = getGeminiClient();
-  if (!ai) {
-    res.status(503).json({
-      code: 'GEMINI_NOT_CONFIGURED',
-      error: 'Gemini AI Twin is unavailable because GEMINI_API_KEY is not configured.',
-    });
+  if (!ai || isGeminiCoolingDown()) {
+    res.json({ source: 'local-twin', answer: buildLocalTwinAnswer() });
     return;
   }
 
   try {
-    // Defense-in-depth: explicitly construct public-only fields so salary can never leak
-    const publicSafe = {
-      fullName: String(portfolio.fullName).slice(0, 80),
-      headline: String(portfolio.headline || '').slice(0, 140),
-      location: String(portfolio.location || '').slice(0, 80),
-      summary: String(portfolio.summary || '').slice(0, 800),
-      skills: Array.isArray(portfolio.skills) ? portfolio.skills.slice(0, 20) : [],
-      openToRoles: Array.isArray(portfolio.openToRoles) ? portfolio.openToRoles.slice(0, 6) : [],
-      experience: Array.isArray(portfolio.milestones)
-        ? portfolio.milestones.slice(0, 8).map((m: Record<string, unknown>) => ({
-            company: String(m.company || ''),
-            role: String(m.role || ''),
-            startDate: String(m.startDate || ''),
-            endDate: m.endDate ? String(m.endDate) : 'Present',
-            skills: Array.isArray(m.skills) ? m.skills.slice(0, 8) : [],
-            responsibilities: Array.isArray(m.responsibilities) ? m.responsibilities.slice(0, 4) : [],
-          }))
-        : [],
-      caseStudies: Array.isArray(portfolio.caseStudies)
-        ? portfolio.caseStudies.slice(0, 5).map((c: Record<string, unknown>) => ({
-            title: String(c.title || ''),
-            company: String(c.company || ''),
-            outcome: String(c.outcome || ''),
-          }))
-        : [],
-    };
-
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      system_instruction:
-        `You are the concise professional AI Twin representing ${publicSafe.fullName}. Answer recruiter questions strictly using the public portfolio JSON provided. Never disclose, guess, or speculate about salary, CTC, or private contact details. If asked about something not in the portfolio, say you don't have that detail shared publicly. Keep answers under 4 sentences.`,
-      input: JSON.stringify({ portfolio: publicSafe, recruiterQuestion: safeQuestion }),
-      store: false,
-      generation_config: { thinking_level: 'low' },
-    });
+    const interaction = await withAiTimeout(
+      ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          `You are the concise professional AI Twin representing ${publicSafe.fullName}. Answer recruiter questions strictly using the public portfolio JSON provided. Never disclose, guess, or speculate about salary, CTC, or private contact details. If asked about something not in the portfolio, say you don't have that detail shared publicly. Keep answers under 4 sentences.`,
+        input: JSON.stringify({ portfolio: publicSafe, recruiterQuestion: safeQuestion }),
+        store: false,
+        generation_config: { thinking_level: 'low' },
+      }),
+      4500
+    );
 
     res.json({
       source: 'gemini',
-      answer: (interaction.output_text || '').trim().slice(0, 900) || 'I only share details published on this portfolio.',
+      answer: (interaction.output_text || '').trim().slice(0, 900) || buildLocalTwinAnswer(),
     });
   } catch (err) {
-    const info = extractGeminiError(err);
-    res.status(info.status).json({ error: info.message });
+    extractGeminiError(err);
+    res.json({ source: 'local-twin', answer: buildLocalTwinAnswer() });
   }
 });
 
@@ -1198,6 +1392,167 @@ app.post('/api/jobs/scan-multi', async (req: Request, res: Response) => {
           return { source: 'remotive', jobs: out };
         } catch {
           return { source: 'remotive', jobs: [], warning: 'Remotive unreachable.' };
+        }
+      })()
+    );
+  }
+
+  if (activePlatforms.has('remoteok')) {
+    tasks.push(
+      (async () => {
+        try {
+          const r = await fetch('https://remoteok.com/api', {
+            headers: { Accept: 'application/json', 'User-Agent': 'CareerChoiceApp/1.0' },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!r.ok) return { source: 'remoteok', jobs: [], warning: `RemoteOK status ${r.status}` };
+          const payload = (await r.json()) as Array<Record<string, unknown>>;
+          const terms = [...qLow.split(/\s+/).filter((w) => w.length >= 2), ...skillList.map((s) => s.toLowerCase())];
+          const out: Array<Record<string, unknown>> = [];
+          (Array.isArray(payload) ? payload.slice(1) : [])
+            .filter((j) => {
+              if (!j || typeof j.position !== 'string') return false;
+              if (!terms.length) return true;
+              const hay = `${String(j.position || '')} ${String(j.company || '')} ${Array.isArray(j.tags) ? j.tags.join(' ') : ''}`.toLowerCase();
+              return terms.some((t) => hay.includes(t));
+            })
+            .slice(0, 12)
+            .forEach((j, idx) => {
+              const company = String(j.company || '').trim();
+              const role = String(j.position || '').trim();
+              const applyUrl = sanitizeExternalUrl(j.url || j.apply_url);
+              if (!company || !role || !applyUrl) return;
+              const plain = stripHtmlToPlainText(j.description, 750);
+              const level = inferRoleLevel(role);
+              const minRaw = Number(j.salary_min);
+              const maxRaw = Number(j.salary_max);
+              const hasSal = Number.isFinite(minRaw) && Number.isFinite(maxRaw) && minRaw > 0 && maxRaw >= minRaw;
+              const sal = hasSal
+                ? {
+                    min: Math.max(4, Math.round(minRaw / 2400)),
+                    max: Math.max(8, Math.round(maxRaw / 2400)),
+                    disclosed: true,
+                  }
+                : parseSalaryToLpaRange('', level);
+              const locRaw = String(j.location || 'Worldwide Remote').trim();
+              const tags = Array.isArray(j.tags) ? j.tags.filter((t): t is string => typeof t === 'string').slice(0, 5) : [];
+              const reqSkills = Array.from(new Set([...extractSkillsFromText(`${role} ${tags.join(' ')} ${plain}`), ...tags])).slice(0, 6);
+              const posted = daysAgoLabel(String(j.date || ''));
+              out.push({
+                id: `rok-${String(j.id ?? idx)}`,
+                company,
+                monogram: makeMonogram(company),
+                accentColor: ACCENT_PALETTE[(idx + 4) % ACCENT_PALETTE.length],
+                role,
+                level,
+                employmentType: level === 'Internship' ? 'Internship' : 'Full-time',
+                workMode: 'Remote',
+                country: /india|worldwide|anywhere|global/i.test(locRaw) ? 'India' : 'International',
+                state: 'Remote',
+                city: locRaw.slice(0, 32),
+                location: locRaw.slice(0, 48),
+                salaryMin: sal.min,
+                salaryMax: sal.max,
+                salaryDisclosed: sal.disclosed,
+                minYearsExp: level === 'Internship' || level === 'Fresher' ? 0 : level === 'Senior' ? 3 : 1,
+                channel: 'Direct Employer Portal',
+                applyUrl,
+                source: 'remoteok',
+                isLive: true,
+                requiresVerification: false,
+                postedLabel: posted.label,
+                postedDaysAgo: posted.days,
+                recruiterName: `${company} Hiring Team`,
+                recruiterEmail: '',
+                requiredSkills: reqSkills.length ? reqSkills : skillList.slice(0, 3),
+                preferredSkills: tags
+                  .filter((t) => !reqSkills.some((r) => r.toLowerCase() === t.toLowerCase()))
+                  .slice(0, 3),
+                jdSummary: plain.slice(0, 420) || `${role} at ${company}.`,
+                highlights: [`Live via RemoteOK (${locRaw})`, 'Direct official URL included'],
+                screeningQuestions: [{ question: `Why are you a strong fit for ${role} at ${company}?`, answer: '' }],
+              });
+            });
+          return { source: 'remoteok', jobs: out };
+        } catch {
+          return { source: 'remoteok', jobs: [], warning: 'RemoteOK unreachable.' };
+        }
+      })()
+    );
+  }
+
+  if (activePlatforms.has('jobicy')) {
+    tasks.push(
+      (async () => {
+        try {
+          const u = new URL('https://jobicy.com/api/v2/remote-jobs');
+          u.searchParams.set('count', '15');
+          if (searchTerm && searchTerm !== 'software engineer') {
+            u.searchParams.set('tag', searchTerm.split(/\s+/)[0]);
+          }
+          const r = await fetch(u.toString(), {
+            headers: { Accept: 'application/json', 'User-Agent': 'CareerChoiceApp/1.0' },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!r.ok) return { source: 'jobicy', jobs: [], warning: `Jobicy status ${r.status}` };
+          const payload = (await r.json()) as { jobs?: Array<Record<string, unknown>> };
+          const out: Array<Record<string, unknown>> = [];
+          (payload.jobs ?? []).slice(0, 12).forEach((j, idx) => {
+            const company = String(j.companyName || '').trim();
+            const role = String(j.jobTitle || '').trim();
+            const applyUrl = sanitizeExternalUrl(j.url);
+            if (!company || !role || !applyUrl) return;
+            const plain = stripHtmlToPlainText(j.jobDescription || j.jobExcerpt, 750);
+            const level = inferRoleLevel(role);
+            const minRaw = Number(j.annualSalaryMin);
+            const maxRaw = Number(j.annualSalaryMax);
+            const hasSal = Number.isFinite(minRaw) && Number.isFinite(maxRaw) && minRaw > 0 && maxRaw >= minRaw;
+            const sal = hasSal
+              ? {
+                  min: Math.max(4, Math.round(minRaw / 2400)),
+                  max: Math.max(8, Math.round(maxRaw / 2400)),
+                  disclosed: true,
+                }
+              : parseSalaryToLpaRange('', level);
+            const locRaw = String(j.jobGeo || 'Remote').trim();
+            const reqSkills = extractSkillsFromText(`${role} ${plain}`).slice(0, 6);
+            const posted = daysAgoLabel(String(j.pubDate || ''));
+            out.push({
+              id: `jcy-${String(j.id ?? idx)}`,
+              company,
+              monogram: makeMonogram(company),
+              accentColor: ACCENT_PALETTE[(idx + 1) % ACCENT_PALETTE.length],
+              role,
+              level,
+              employmentType: /intern/i.test(String(j.jobType || '')) ? 'Internship' : 'Full-time',
+              workMode: 'Remote',
+              country: /india|anywhere|worldwide|apac/i.test(locRaw) ? 'India' : 'International',
+              state: 'Remote',
+              city: locRaw.slice(0, 32),
+              location: locRaw.slice(0, 48),
+              salaryMin: sal.min,
+              salaryMax: sal.max,
+              salaryDisclosed: sal.disclosed,
+              minYearsExp: level === 'Internship' || level === 'Fresher' ? 0 : level === 'Senior' ? 3 : 1,
+              channel: 'Direct Employer Portal',
+              applyUrl,
+              source: 'jobicy',
+              isLive: true,
+              requiresVerification: false,
+              postedLabel: posted.label,
+              postedDaysAgo: posted.days,
+              recruiterName: `${company} Hiring Team`,
+              recruiterEmail: '',
+              requiredSkills: reqSkills.length ? reqSkills : skillList.slice(0, 3),
+              preferredSkills: [],
+              jdSummary: plain.slice(0, 420) || `${role} at ${company}.`,
+              highlights: [`Live via Jobicy (${locRaw})`, 'Direct official URL included'],
+              screeningQuestions: [{ question: `Why are you interested in ${role} at ${company}?`, answer: '' }],
+            });
+          });
+          return { source: 'jobicy', jobs: out };
+        } catch {
+          return { source: 'jobicy', jobs: [], warning: 'Jobicy unreachable.' };
         }
       })()
     );
@@ -1564,6 +1919,546 @@ app.post('/api/ai/interview-prep', async (req: Request, res: Response) => {
   } catch (err) {
     const info = extractGeminiError(err);
     res.status(info.status).json({ error: info.message });
+  }
+});
+
+// Server-side Gemini classifier for recruiter replies (Gmail auto-sync or pasted replies)
+app.post('/api/ai/classify-reply', async (req: Request, res: Response) => {
+  const { company, role, sender, subject, snippet } = req.body ?? {};
+  const cleanText = `${String(subject || '')} ${String(snippet || '')}`.trim();
+  if (!cleanText) {
+    res.status(400).json({ error: 'Provide an email subject or snippet to classify.' });
+    return;
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      code: 'GEMINI_NOT_CONFIGURED',
+      error: 'Gemini AI key is not configured. Using local reply classifier.',
+    });
+    return;
+  }
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction:
+        'Classify a recruiter email or message into exactly one status: shortlisted (company likes the resume / asks to connect for screening), interview (schedules or invites to an interview round), offer (extends a compensation offer or congratulations you are selected), rejected (declines, not moving forward, position filled), or update (acknowledgement, receipt confirmation, or neutral status). Keep summary under 18 words.',
+      input: JSON.stringify({
+        company: String(company || '').slice(0, 80),
+        role: String(role || '').slice(0, 100),
+        sender: String(sender || '').slice(0, 120),
+        subject: String(subject || '').slice(0, 180),
+        snippet: String(snippet || '').slice(0, 1200),
+      }),
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            sentiment: {
+              type: 'string',
+              enum: ['shortlisted', 'interview', 'offer', 'rejected', 'update'],
+            },
+            confidence: { type: 'number' },
+            summary: { type: 'string' },
+            isRecruiterReply: { type: 'boolean' },
+          },
+          required: ['sentiment', 'confidence', 'summary', 'isRecruiterReply'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    const valid = ['shortlisted', 'interview', 'offer', 'rejected', 'update'];
+    const sentiment = valid.includes(parsed.sentiment) ? parsed.sentiment : 'update';
+    res.json({
+      source: 'gemini',
+      sentiment,
+      confidence: Math.min(99, Math.max(20, Math.round(Number(parsed.confidence) || 75))),
+      summary: String(parsed.summary || '').slice(0, 180),
+      isRecruiterReply: Boolean(parsed.isRecruiterReply ?? true),
+    });
+  } catch (err) {
+    const info = extractGeminiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// Server-side Gemini evaluator for voice/text interview practice answers
+app.post('/api/ai/interview-evaluate', async (req: Request, res: Response) => {
+  const { question, answer, role, company, wpm, fillerCount } = req.body ?? {};
+  const cleanAnswer = String(answer || '').trim();
+  if (!question || cleanAnswer.length < 10) {
+    res.status(400).json({ error: 'Provide both an interview question and a brief answer to evaluate.' });
+    return;
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      code: 'GEMINI_NOT_CONFIGURED',
+      error: 'Gemini AI key is not configured. Using local answer rubric.',
+    });
+    return;
+  }
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction:
+        'You are an encouraging yet candid hiring coach evaluating a candidate interview response. Score relevanceScore, structureScore (STAR/clarity), clarityScore, and overallScore (0-100). Factor in speaking pace (wpm) and filler words if provided. Provide concise strengths (max 3), concrete improvements (max 3), and a tighter suggestedRewrite grounded strictly in what the candidate actually said — never invent fake metrics or companies.',
+      input: JSON.stringify({
+        company: String(company || '').slice(0, 80),
+        role: String(role || '').slice(0, 100),
+        question: String(question).slice(0, 400),
+        answer: cleanAnswer.slice(0, 2600),
+        wpm: typeof wpm === 'number' ? wpm : null,
+        fillerCount: typeof fillerCount === 'number' ? fillerCount : null,
+      }),
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            overallScore: { type: 'number' },
+            relevanceScore: { type: 'number' },
+            structureScore: { type: 'number' },
+            clarityScore: { type: 'number' },
+            verdict: { type: 'string' },
+            strengths: { type: 'array', items: { type: 'string' } },
+            improvements: { type: 'array', items: { type: 'string' } },
+            suggestedRewrite: { type: 'string' },
+          },
+          required: [
+            'overallScore',
+            'relevanceScore',
+            'structureScore',
+            'clarityScore',
+            'verdict',
+            'strengths',
+            'improvements',
+            'suggestedRewrite',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    const clamp = (n: unknown) => Math.min(100, Math.max(20, Math.round(Number(n) || 68)));
+    res.json({
+      source: 'gemini',
+      result: {
+        overallScore: clamp(parsed.overallScore),
+        relevanceScore: clamp(parsed.relevanceScore),
+        structureScore: clamp(parsed.structureScore),
+        clarityScore: clamp(parsed.clarityScore),
+        verdict: String(parsed.verdict || '').slice(0, 180),
+        strengths: Array.isArray(parsed.strengths) ? parsed.strengths.slice(0, 3) : [],
+        improvements: Array.isArray(parsed.improvements) ? parsed.improvements.slice(0, 3) : [],
+        suggestedRewrite: String(parsed.suggestedRewrite || '').slice(0, 900),
+      },
+    });
+  } catch (err) {
+    const info = extractGeminiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// Server-side standalone Resume Optimizer & Auto-Fixer (works for any uploaded resume — user or friend)
+app.post('/api/ai/optimize-resume', async (req: Request, res: Response) => {
+  const { resumeText, targetRole, jobDescription, base64Data, filename, mimeType } = req.body ?? {};
+  const rawText = typeof resumeText === 'string' ? resumeText.trim().slice(0, 28_000) : '';
+  const safeBase64 = typeof base64Data === 'string' ? base64Data.trim() : '';
+  const safeRole = typeof targetRole === 'string' ? targetRole.trim().slice(0, 140) : '';
+  const safeJd = typeof jobDescription === 'string' ? jobDescription.trim().slice(0, 8_000) : '';
+  const safeName = typeof filename === 'string' && filename.trim() ? filename.trim().slice(0, 120) : 'resume';
+  const safeMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : '';
+
+  if (!rawText && !safeBase64) {
+    res.status(400).json({ error: 'Upload a resume file or paste resume text first.' });
+    return;
+  }
+
+  let safeText = rawText;
+  if (safeBase64 && (safeText.length < 40 || safeText.startsWith('Uploaded PDF:'))) {
+    try {
+      const extracted = await extractDocumentText({
+        filename: safeName,
+        mimeType: safeMime || (safeName.toLowerCase().endsWith('.docx')
+          ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+          : 'application/pdf'),
+        base64Data: safeBase64,
+      });
+      if (extracted.text) safeText = extracted.text.slice(0, 28_000);
+    } catch {
+      // Keep rawText if extraction fails
+    }
+  }
+
+  if (!safeText || safeText.length < 20) {
+    res.status(400).json({ error: 'Could not find readable text in this resume. Please paste the resume text directly.' });
+    return;
+  }
+
+  const returnDeterministic = () => {
+    const out = optimizeResumeDeterministically({
+      resumeText: safeText,
+      targetRole: safeRole || undefined,
+      jobDescription: safeJd || undefined,
+    });
+    res.json({ source: 'server-optimizer', result: out });
+  };
+
+  const ai = getGeminiClient();
+  if (!ai || isGeminiCoolingDown()) {
+    returnDeterministic();
+    return;
+  }
+
+  try {
+    const prompt = [
+      'Analyze this resume carefully like a senior hiring manager and ATS specialist.',
+      'Find concrete flaws (weak verbs, vague bullets, missing impact context, formatting clutter, missing target-role keywords, unclear headline/summary).',
+      'Then produce a clean, directly fixed, ready-to-use rewritten resume preserving 100% factual accuracy — NEVER invent companies, degrees, dates, or fake numbers.',
+      safeRole ? `Target Role: ${safeRole}` : '',
+      safeJd ? `Target Job Description:\n${safeJd}` : '',
+      `Filename: ${safeName}`,
+      '',
+      'RESUME TEXT:',
+      safeText,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const interaction = await withAiTimeout(
+      ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'You are a practical resume doctor. Output JSON containing scoreBefore (0-100), scoreAfter (0-100), headline, summaryFix, issues (array of { severity: "high"|"medium"|"low", area, problem, fix }), missingKeywords (up to 10), matchedKeywords (up to 12), improvedBullets (up to 6 stronger rewritten bullets), fixedResume (complete clean plain-text rewritten resume ready to copy/download), and extractedSkills (up to 15). Never fabricate facts or metrics.',
+        input: [{ type: 'text', text: prompt }],
+        store: false,
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              scoreBefore: { type: 'number' },
+              scoreAfter: { type: 'number' },
+              headline: { type: 'string' },
+              summaryFix: { type: 'string' },
+              issues: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    severity: { type: 'string', enum: ['high', 'medium', 'low'] },
+                    area: { type: 'string' },
+                    problem: { type: 'string' },
+                    fix: { type: 'string' },
+                  },
+                  required: ['severity', 'area', 'problem', 'fix'],
+                },
+              },
+              matchedKeywords: { type: 'array', items: { type: 'string' } },
+              missingKeywords: { type: 'array', items: { type: 'string' } },
+              improvedBullets: { type: 'array', items: { type: 'string' } },
+              extractedSkills: { type: 'array', items: { type: 'string' } },
+              fixedResume: { type: 'string' },
+            },
+            required: [
+              'scoreBefore',
+              'scoreAfter',
+              'headline',
+              'summaryFix',
+              'issues',
+              'matchedKeywords',
+              'missingKeywords',
+              'improvedBullets',
+              'extractedSkills',
+              'fixedResume',
+            ],
+          },
+        },
+      }),
+      4500
+    );
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    const clamp = (n: unknown, fb: number) => Math.min(99, Math.max(25, Math.round(Number(n) || fb)));
+    res.json({
+      source: 'gemini',
+      result: {
+        scoreBefore: clamp(parsed.scoreBefore, 58),
+        scoreAfter: clamp(parsed.scoreAfter, 86),
+        headline: String(parsed.headline || '').slice(0, 200),
+        summaryFix: String(parsed.summaryFix || '').slice(0, 900),
+        issues: Array.isArray(parsed.issues) ? parsed.issues.slice(0, 8) : [],
+        matchedKeywords: Array.isArray(parsed.matchedKeywords) ? parsed.matchedKeywords.slice(0, 12) : [],
+        missingKeywords: Array.isArray(parsed.missingKeywords) ? parsed.missingKeywords.slice(0, 10) : [],
+        improvedBullets: Array.isArray(parsed.improvedBullets) ? parsed.improvedBullets.slice(0, 6) : [],
+        extractedSkills: Array.isArray(parsed.extractedSkills) ? parsed.extractedSkills.slice(0, 15) : [],
+        fixedResume: String(parsed.fixedResume || '').slice(0, 14_000),
+      },
+    });
+  } catch (err) {
+    extractGeminiError(err);
+    returnDeterministic();
+  }
+});
+
+// Server-side 3-day follow-up email drafter (strictly factual, concise, polite)
+app.post('/api/ai/draft-followup', async (req: Request, res: Response) => {
+  const { candidateName, company, role, recruiterName, appliedAt, followUpCount, notes } = req.body ?? {};
+  const safeCompany = typeof company === 'string' ? company.trim().slice(0, 120) : '';
+  const safeRole = typeof role === 'string' ? role.trim().slice(0, 140) : '';
+  if (!safeCompany || !safeRole) {
+    res.status(400).json({ error: 'Company and role are required.' });
+    return;
+  }
+
+  const safeName = typeof candidateName === 'string' && candidateName.trim() ? candidateName.trim().slice(0, 100) : 'Candidate';
+  const safeRecruiter = typeof recruiterName === 'string' && recruiterName.trim() ? recruiterName.trim().slice(0, 100) : 'Hiring Team';
+  const safeApplied = typeof appliedAt === 'string' && appliedAt.trim() ? appliedAt.trim().slice(0, 40) : 'a few days ago';
+  const safeCount = Math.min(2, Math.max(1, Number(followUpCount) || 1));
+  const safeNotes = typeof notes === 'string' ? notes.trim().slice(0, 500) : '';
+
+  const ai = getGeminiClient();
+  if (!ai || isGeminiCoolingDown()) {
+    res.status(ai ? 429 : 503).json({
+      code: ai ? 'GEMINI_COOLDOWN' : 'GEMINI_NOT_CONFIGURED',
+      error: 'Using instant local follow-up draft.',
+    });
+    return;
+  }
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction:
+        'Write a short, warm, respectful job application follow-up email (max 95 words body). Never sound pushy or invent fake qualifications. Return JSON with subject and body.',
+      input: `Candidate: ${safeName}\nRecruiter: ${safeRecruiter}\nCompany: ${safeCompany}\nRole: ${safeRole}\nApplied on: ${safeApplied}\nFollow-up number: ${safeCount} of 2\nNotes: ${safeNotes || 'None'}`,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            subject: { type: 'string' },
+            body: { type: 'string' },
+          },
+          required: ['subject', 'body'],
+        },
+      },
+    });
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    res.json({
+      source: 'gemini',
+      subject: String(parsed.subject || `Following up on my ${safeRole} application`).slice(0, 200),
+      body: String(parsed.body || '').slice(0, 2500),
+    });
+  } catch (err) {
+    const info = extractGeminiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// Server-side context-aware AI Tools Career Assistant Chat
+app.post('/api/ai/career-chat', async (req: Request, res: Response) => {
+  const { message, context } = req.body ?? {};
+  const safeMsg = typeof message === 'string' ? message.trim().slice(0, 1200) : '';
+  if (!safeMsg) {
+    res.status(400).json({ error: 'Type a question first.' });
+    return;
+  }
+
+  const ai = getGeminiClient();
+  if (!ai || isGeminiCoolingDown()) {
+    res.status(ai ? 429 : 503).json({
+      code: ai ? 'GEMINI_COOLDOWN' : 'GEMINI_NOT_CONFIGURED',
+      error: 'Using instant local CareerChoice assistant.',
+    });
+    return;
+  }
+
+  const safeCtx = typeof context === 'object' && context ? JSON.stringify(context).slice(0, 3000) : '{}';
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction:
+        'You are CareerChoice Assistant inside the AI Tools workspace. Be practical, concise (2-5 crisp sentences), encouraging, and honest. Recommend built-in actions from: "optimizer" (Resume Optimizer), "interview" (Interview Coach), "reality" (Reality AI Verdict), "roadmap" (Skill Gap Roadmap), "discover" (Job Discovery), "applications" (Applications & 3-day Follow-Ups), "portfolio" (3D Portfolio), "settings" (Alerts & Gmail). Return JSON with reply and suggestedActions (array of up to 3 objects { label, target }).',
+      input: `User workspace summary (no private credentials):\n${safeCtx}\n\nUser question: ${safeMsg}`,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            reply: { type: 'string' },
+            suggestedActions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  label: { type: 'string' },
+                  target: {
+                    type: 'string',
+                    enum: ['optimizer', 'interview', 'reality', 'roadmap', 'discover', 'applications', 'portfolio', 'settings'],
+                  },
+                },
+                required: ['label', 'target'],
+              },
+            },
+          },
+          required: ['reply', 'suggestedActions'],
+        },
+      },
+    });
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    res.json({
+      source: 'gemini',
+      reply: String(parsed.reply || '').slice(0, 1800),
+      suggestedActions: Array.isArray(parsed.suggestedActions) ? parsed.suggestedActions.slice(0, 3) : [],
+    });
+  } catch (err) {
+    const info = extractGeminiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// Honest multi-channel alert adapter status & test dispatch
+app.get('/api/notifications/status', (_req: Request, res: Response) => {
+  res.json({
+    email: Boolean(process.env.RESEND_API_KEY?.trim()),
+    telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
+    sms: Boolean(process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim() && process.env.TWILIO_SMS_FROM?.trim()),
+    whatsapp: Boolean(process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim() && process.env.TWILIO_WHATSAPP_FROM?.trim()),
+  });
+});
+
+app.post('/api/notifications/test', async (req: Request, res: Response) => {
+  const { channel, target, message } = req.body ?? {};
+  const safeChannel = typeof channel === 'string' ? channel.toLowerCase().trim() : '';
+  const safeTarget = typeof target === 'string' ? target.trim().slice(0, 160) : '';
+  const safeMsg =
+    typeof message === 'string' && message.trim()
+      ? message.trim().slice(0, 400)
+      : 'CareerChoice test alert: your job alerts channel is active.';
+
+  if (!['email', 'telegram', 'sms', 'whatsapp'].includes(safeChannel)) {
+    res.status(400).json({ error: 'Unsupported notification channel.' });
+    return;
+  }
+  if (!safeTarget) {
+    res.status(400).json({ error: `Enter your ${safeChannel} address, phone number, or chat ID first.` });
+    return;
+  }
+
+  try {
+    if (safeChannel === 'telegram') {
+      const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+      if (!token) {
+        res.status(503).json({
+          configured: false,
+          missingEnv: ['TELEGRAM_BOT_TOKEN'],
+          error: 'Telegram Bot is not configured yet. Add TELEGRAM_BOT_TOKEN in Settings → Secrets to send live Telegram alerts.',
+        });
+        return;
+      }
+      const tg = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: safeTarget, text: safeMsg }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!tg.ok) {
+        res.status(502).json({ configured: true, error: 'Telegram rejected the message. Verify your chat ID and start the bot first.' });
+        return;
+      }
+      res.json({ sent: true, channel: 'telegram' });
+      return;
+    }
+
+    if (safeChannel === 'email') {
+      const resendKey = process.env.RESEND_API_KEY?.trim();
+      const fromAddr = process.env.RESEND_FROM_EMAIL?.trim() || 'alerts@careerchoice.app';
+      if (!resendKey) {
+        res.status(503).json({
+          configured: false,
+          missingEnv: ['RESEND_API_KEY', 'RESEND_FROM_EMAIL'],
+          error: 'Email delivery is not configured yet. Add RESEND_API_KEY in Settings → Secrets to send real Gmail/email alerts.',
+        });
+        return;
+      }
+      const r = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromAddr,
+          to: [safeTarget],
+          subject: 'CareerChoice Alert Test',
+          text: safeMsg,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) {
+        res.status(502).json({ configured: true, error: 'Email provider rejected the test alert.' });
+        return;
+      }
+      res.json({ sent: true, channel: 'email' });
+      return;
+    }
+
+    // SMS or WhatsApp via Twilio
+    const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
+    const authToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+    const fromVal = safeChannel === 'whatsapp'
+      ? process.env.TWILIO_WHATSAPP_FROM?.trim()
+      : process.env.TWILIO_SMS_FROM?.trim();
+    if (!sid || !authToken || !fromVal) {
+      res.status(503).json({
+        configured: false,
+        missingEnv: ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', safeChannel === 'whatsapp' ? 'TWILIO_WHATSAPP_FROM' : 'TWILIO_SMS_FROM'],
+        error: `${safeChannel.toUpperCase()} alerts need Twilio credentials in Settings → Secrets before live messages can be sent.`,
+      });
+      return;
+    }
+    const toVal = safeChannel === 'whatsapp' && !safeTarget.startsWith('whatsapp:') ? `whatsapp:${safeTarget}` : safeTarget;
+    const fromFormatted = safeChannel === 'whatsapp' && !fromVal.startsWith('whatsapp:') ? `whatsapp:${fromVal}` : fromVal;
+    const form = new URLSearchParams({ To: toVal, From: fromFormatted, Body: safeMsg });
+    const basic = Buffer.from(`${sid}:${authToken}`).toString('base64');
+    const tw = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basic}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: form.toString(),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!tw.ok) {
+      res.status(502).json({ configured: true, error: `Twilio rejected the ${safeChannel} test message.` });
+      return;
+    }
+    res.json({ sent: true, channel: safeChannel });
+  } catch {
+    res.status(502).json({ error: `Could not reach the ${safeChannel} provider right now.` });
   }
 });
 

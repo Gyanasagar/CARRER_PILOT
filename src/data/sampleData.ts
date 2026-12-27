@@ -4,6 +4,7 @@ import type {
   CareerMilestone,
   ComputedMilestoneMetrics,
   CurrencyFormat,
+  EducationItem,
   MatchedJob,
   NotificationSettings,
   PortfolioProject,
@@ -49,6 +50,29 @@ export const DEFAULT_PROFILE: ResumeProfile = {
     'Technical Leadership',
   ],
 };
+
+export const DEFAULT_EDUCATION: EducationItem[] = [
+  {
+    id: 'edu-school-1',
+    level: 'school',
+    institution: 'National Public School',
+    degree: 'Higher Secondary (XII)',
+    field: 'Science & Mathematics',
+    startYear: '2017',
+    endYear: '2019',
+    highlights: 'Computer Science club lead · Distinction in Mathematics & Physics.',
+  },
+  {
+    id: 'edu-college-1',
+    level: 'college',
+    institution: 'PES University, Bengaluru',
+    degree: 'B.Tech',
+    field: 'Computer Science & Engineering',
+    startYear: '2019',
+    endYear: '2023',
+    highlights: 'Graduated with honors · Built distributed systems capstone & open-source UI library.',
+  },
+];
 
 // Strictly begins at first professional internship (never school/college)
 export const DEFAULT_MILESTONES: CareerMilestone[] = [
@@ -490,7 +514,7 @@ export const SAMPLE_MATCHED_JOBS: MatchedJob[] = [
 
 export const DEFAULT_APPLICATIONS: ApplicationRecord[] = [
   {
-    id: 'app-stripe-pending',
+    id: 'app-stripe-applied',
     jobId: 'job-stripe-staff-ui',
     company: 'Stripe',
     monogram: 'ST',
@@ -503,13 +527,12 @@ export const DEFAULT_APPLICATIONS: ApplicationRecord[] = [
     salaryMax: 72,
     matchScore: 94,
     channel: 'ATS Portal Bot — Greenhouse',
-    approvalStatus: 'Pending review',
+    approvalStatus: 'Applied',
     stage: 'Applied',
     versionNumber: 1,
-    approvedVersion: null,
-    appliedAt: null,
+    approvedVersion: 1,
+    appliedAt: '2026-12-25',
     updatedAt: '2026-12-25',
-    expiresInDays: 3,
     resumeVersion: 'Aarav_Stripe_v1',
     tailoredSummary:
       'Staff-ready frontend architect targeting Stripe’s financial dashboard charter with 4+ years building high-density real-time telemetry interfaces, TypeScript design systems, and p95 latency optimizations.',
@@ -545,13 +568,12 @@ export const DEFAULT_APPLICATIONS: ApplicationRecord[] = [
     salaryMax: 70,
     matchScore: 91,
     channel: 'Direct Recruiter Email',
-    approvalStatus: 'Approved',
-    stage: 'Applied',
+    approvalStatus: 'Applied',
+    stage: 'Screening',
     versionNumber: 1,
     approvedVersion: 1,
-    appliedAt: null,
+    appliedAt: '2026-12-22',
     updatedAt: '2026-12-24',
-    expiresInDays: 5,
     resumeVersion: 'Aarav_Linear_v1',
     tailoredSummary:
       'Product-obsessed TypeScript & React engineer focused on sub-50ms interaction budgets, keyboard-first workflows, and refined motion systems.',
@@ -605,42 +627,6 @@ export const DEFAULT_APPLICATIONS: ApplicationRecord[] = [
     syncedToGraph: false,
   },
   {
-    id: 'app-vercel-discovered',
-    jobId: 'job-vercel-lead-dx',
-    company: 'Vercel',
-    monogram: 'VC',
-    accentColor: '#55E6A5',
-    role: 'Lead Frontend Engineer, DX',
-    level: 'Lead',
-    workMode: 'Remote',
-    location: 'Remote (Global)',
-    salaryMin: 54,
-    salaryMax: 65,
-    matchScore: 88,
-    channel: 'ATS Portal Bot — Lever',
-    approvalStatus: 'Discovered',
-    stage: 'Applied',
-    versionNumber: 1,
-    approvedVersion: null,
-    appliedAt: null,
-    updatedAt: '2026-12-24',
-    expiresInDays: 7,
-    resumeVersion: 'Aarav_Vercel_v1',
-    tailoredSummary:
-      'Frontend leader aligning React, TypeScript, and cloud observability skills to Vercel’s developer experience dashboards.',
-    coverLetter:
-      'Hi Chris,\n\nExcited to explore the Lead Frontend Engineer, DX opening at Vercel. I’ve led cloud dashboard architectures at Microsoft and real-time developer workflows at Google.\n\nBest,\nAarav',
-    formResponses: [
-      {
-        question: 'How do you balance shipping velocity with platform reliability?',
-        answer: 'Shared design-system primitives, strict type contracts, and automated p95 regression gates in CI.',
-      },
-    ],
-    emailSubject: 'Lead Frontend Engineer, DX — Aarav Kulkarni',
-    emailBody: 'Hi Chris,\n\nSharing my application for Vercel’s DX team.\n\nBest,\nAarav',
-    syncedToGraph: false,
-  },
-  {
     id: 'app-notion-expired',
     jobId: 'job-notion-senior-editor',
     company: 'Notion',
@@ -658,7 +644,7 @@ export const DEFAULT_APPLICATIONS: ApplicationRecord[] = [
     stage: 'Applied',
     versionNumber: 1,
     approvedVersion: null,
-    appliedAt: null,
+    appliedAt: '2026-12-12',
     updatedAt: '2026-12-16',
     resumeVersion: 'Aarav_Notion_v1',
     tailoredSummary: 'Collaborative workspace engineer focused on databases and timeline interactions.',
@@ -737,6 +723,9 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   weeklySummary: true,
   monthlySummary: false,
   expiryAlerts: true,
+  followUpAfterDays: 3,
+  autoCloseAfterDays: 14,
+  closedResetHours: 48,
   channels: {
     inApp: true,
     browserPush: false,

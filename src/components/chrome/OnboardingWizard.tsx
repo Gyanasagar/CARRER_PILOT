@@ -22,6 +22,8 @@ import { ResumeCrossCheckEditor } from '../modals/ResumeCrossCheckEditor';
 const LIVE_PLATFORMS: Array<{ id: LivePlatformId; name: string; desc: string }> = [
   { id: 'remotive', name: 'Remotive', desc: 'Verified remote global tech jobs' },
   { id: 'arbeitnow', name: 'Arbeitnow', desc: 'Europe & remote developer boards' },
+  { id: 'remoteok', name: 'RemoteOK', desc: 'Global remote engineering feed' },
+  { id: 'jobicy', name: 'Jobicy', desc: 'Curated remote product & tech roles' },
   { id: 'greenhouse', name: 'Greenhouse ATS', desc: 'Direct employer career boards' },
   { id: 'lever', name: 'Lever ATS', desc: 'Direct startup & scale-up boards' },
   { id: 'ashby', name: 'Ashby ATS', desc: 'Modern product company boards' },
@@ -78,32 +80,46 @@ export function OnboardingWizard() {
     setParseError(null);
     try {
       const lower = file.name.toLowerCase();
-      let result = null;
-      if (file.type === 'application/pdf' || lower.endsWith('.pdf')) {
+      const isPdf = file.type === 'application/pdf' || lower.endsWith('.pdf');
+      const isDocx =
+        file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+        lower.endsWith('.docx');
+      const isTxt = file.type === 'text/plain' || lower.endsWith('.txt') || lower.endsWith('.md');
+
+      if (!isPdf && !isDocx && !isTxt) {
+        setParseError('Please upload a PDF, DOCX, or TXT file, or switch to Paste Text.');
+        return;
+      }
+
+      let res: Awaited<ReturnType<typeof parseResumeViaServer>>;
+      if (isPdf || isDocx) {
         const base64Data = await fileToBase64(file);
-        const res = await parseResumeViaServer({
+        res = await parseResumeViaServer({
           filename: file.name,
-          mimeType: 'application/pdf',
+          mimeType: isPdf
+            ? 'application/pdf'
+            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
           base64Data,
         });
-        result = res.ok ? res.result : await parseResumeFile(file);
-      } else if (file.type === 'text/plain' || lower.endsWith('.txt') || lower.endsWith('.md')) {
+      } else {
         const text = await file.text();
-        const res = await parseResumeViaServer({
+        res = await parseResumeViaServer({
           filename: file.name,
           mimeType: 'text/plain',
           text,
         });
-        result = res.ok ? res.result : await parseResumeFile(file);
-      } else {
-        result = await parseResumeFile(file);
       }
-      setProfileDraft({ ...profileDraft, ...result.profilePatch });
-      setSkillsDraft(result.extractedSkills.join(', '));
-      setMilestonesDraft(result.milestones);
+
+      if (!res.ok) {
+        setParseError(res.error);
+        return;
+      }
+      setProfileDraft({ ...profileDraft, ...res.result.profilePatch });
+      setSkillsDraft(res.result.extractedSkills.join(', '));
+      setMilestonesDraft(res.result.milestones);
       setStep(3);
     } catch (err) {
-      setParseError(err instanceof Error ? err.message : 'Could not parse resume.');
+      setParseError(err instanceof Error ? err.message : 'Could not read resume file. Try pasting your text.');
     } finally {
       setParsing(false);
     }
@@ -129,8 +145,12 @@ export function OnboardingWizard() {
       setSkillsDraft(result.extractedSkills.join(', '));
       setMilestonesDraft(result.milestones);
       setStep(3);
-    } catch (err) {
-      setParseError(err instanceof Error ? err.message : 'Could not parse pasted text.');
+    } catch {
+      const local = await parseResumeFile(new File([pasteText.trim()], 'resume.txt', { type: 'text/plain' }));
+      setProfileDraft({ ...profileDraft, ...local.profilePatch });
+      setSkillsDraft(local.extractedSkills.join(', '));
+      setMilestonesDraft(local.milestones);
+      setStep(3);
     } finally {
       setParsing(false);
     }
@@ -223,24 +243,37 @@ export function OnboardingWizard() {
         <div className="custom-scroll flex-1 overflow-y-auto px-6 py-5">
           {step === 1 && (
             <div className="space-y-4">
-              <div className="rounded-2xl border border-[#4DA3FF]/25 bg-[#4DA3FF]/8 p-4">
-                <p className="text-xs font-bold text-white">
-                  Signed in as {user?.displayName || 'Local Candidate'}
+              <div className="rounded-xl border border-white/[0.09] bg-[#0B111E] p-4">
+                <p className="text-xs font-semibold text-white">
+                  Signed in as {user?.displayName || 'Candidate'}
                 </p>
-                <p className="mt-0.5 text-[11px] text-slate-300">
-                  {user?.email || 'Local workspace'} · {user?.mode === 'demo-sandbox' ? 'Interactive Demo Mode' : 'Local Account'}
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  {user?.email || 'Workspace'} ·{' '}
+                  {user?.mode === 'firebase-google' ? 'Google Account · Cloud Synced' : 'Demo Sandbox'}
                 </p>
               </div>
 
-              <div className="flex items-start gap-3 rounded-xl border border-amber-400/25 bg-amber-400/8 p-3.5 text-xs text-amber-100">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                <div>
-                  <p className="font-semibold text-white">Local-Only Privacy Mode Active</p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-amber-100/85">
-                    Your resume, career graph, salaries, and applications are saved privately in this browser. Cloud Google Sign-In and cross-device sync require connecting Firebase later — nothing is faked or sent to third-party trackers.
-                  </p>
+              {user?.mode === 'firebase-google' ? (
+                <div className="flex items-start gap-3 rounded-xl border border-emerald-400/25 bg-emerald-500/8 p-3.5 text-xs text-emerald-100">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#55E6A5]" />
+                  <div>
+                    <p className="font-semibold text-white">Private Cloud Sync Enabled</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-100/80">
+                      Your resume, career graph, private salaries, and applications are synced to your private Firestore workspace and isolated to your Google account ID.
+                    </p>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="flex items-start gap-3 rounded-xl border border-amber-400/25 bg-amber-400/8 p-3.5 text-xs text-amber-100">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                  <div>
+                    <p className="font-semibold text-white">Demo Sandbox Preview</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-amber-100/85">
+                      Changes stay in this browser while previewing. Sign in with Google anytime from Settings to sync across devices.
+                    </p>
+                  </div>
+                </div>
+              )}
 
               <button
                 type="button"
@@ -306,6 +339,7 @@ export function OnboardingWizard() {
                         className="hidden"
                         onChange={(e) => {
                           const f = e.target.files?.[0];
+                          e.target.value = '';
                           if (f) void handleResumeFile(f);
                         }}
                       />
@@ -316,7 +350,7 @@ export function OnboardingWizard() {
                       >
                         <Upload className="h-6 w-6 text-[#4DA3FF]" />
                         <span className="text-xs font-semibold text-white">
-                          Choose Resume PDF / TXT
+                          Choose Resume PDF / DOCX / TXT
                         </span>
                         <span className="text-[11px] text-slate-400">
                           Next step lets you inspect &amp; edit every extracted field

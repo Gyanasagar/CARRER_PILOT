@@ -11,6 +11,7 @@ import type {
   CareerMilestone,
   ComputedMilestoneMetrics,
   CurrencyFormat,
+  EducationItem,
   FilterState,
   LivePlatformId,
   MatchBreakdown,
@@ -31,6 +32,7 @@ import { DEFAULT_MATCH_WEIGHTS } from '../types/career';
 import {
   DEFAULT_ACTIVITY,
   DEFAULT_APPLICATIONS,
+  DEFAULT_EDUCATION,
   DEFAULT_MILESTONES,
   DEFAULT_NOTIFICATIONS,
   DEFAULT_PROFILE,
@@ -56,6 +58,17 @@ import {
 } from '../services/jobConnectors';
 import { buildApplicationHashInput, computeSha256Hex } from '../utils/crypto';
 import type { ParsedResumeResult } from '../utils/resumeParser';
+import { classifyRecruiterReplyViaAI } from '../services/aiService';
+import {
+  clearGmailToken,
+  connectGmailReadOnly,
+  fetchJobAlertEmails,
+  fetchRecentRecruiterEmails,
+  getGmailConnectedEmail,
+  isGmailConnected,
+  sendGmailMessage,
+} from '../services/gmailService';
+import { inferExpandedRoleLevel, inferRoleFunction } from '../utils/roleTaxonomy';
 import { useAuth } from '../context/AuthContext';
 import {
   deleteApplicationFromCloud,
@@ -78,6 +91,46 @@ export interface ScoredJob {
   match: MatchBreakdown;
 }
 
+export interface CareerMotionEvent {
+  id: number;
+  type: 'rocket' | 'fireworks' | 'dustbin';
+  company: string;
+  role?: string;
+  headline?: string;
+  quote?: string;
+}
+
+export type ReplyChannel = 'email' | 'whatsapp' | 'call';
+export type ReplySentiment = 'shortlisted' | 'interview' | 'offer' | 'rejected' | 'update';
+
+export interface CompanyReply {
+  id: string;
+  applicationId: string;
+  company: string;
+  role: string;
+  channel: ReplyChannel;
+  sender: string;
+  subject: string;
+  message: string;
+  receivedAt: string;
+  sentiment: ReplySentiment;
+  read: boolean;
+  actioned: boolean;
+  isSample?: boolean;
+  gmailMessageId?: string;
+  autoSynced?: boolean;
+}
+
+export type ApplicationsPipelineFilter = 'all' | 'applied' | 'approved' | 'interviews' | 'offers' | 'closed';
+
+const ENCOURAGING_QUOTES = [
+  'Every rejection is redirection — you deserve a team that values your craft.',
+  'Not the right room yet. Better doors are already opening.',
+  'One yes changes everything. Keep showing up.',
+  'Even great careers have quiet no’s before the unforgettable yes.',
+  'Protecting your energy for the right fit is a strength.',
+];
+
 interface ToastState {
   message: string;
   undoLabel?: string;
@@ -94,10 +147,51 @@ const WATCHLIST_KEY = 'cc_os_watchlist_boards_v1';
 const RESUME_TRACKS_KEY = 'cc_os_resume_tracks_v1';
 const ACTIVE_TRACK_KEY = 'cc_os_active_track_v1';
 const RESUME_TEMPLATE_KEY = 'cc_os_resume_template_v1';
+const COMPANY_REPLIES_KEY = 'cc_os_company_replies_v1';
+const EDUCATION_KEY = 'cc_os_education_v1';
+const DRAFT_AUDIT_KEY = 'cc_v3_draft_resume_audit';
+const DRAFT_TEXT_KEY = 'cc_v3_draft_resume_text';
+
+const DEFAULT_SAMPLE_REPLIES: CompanyReply[] = [
+  {
+    id: 'reply-sample-stripe',
+    applicationId: 'app-stripe-applied',
+    company: 'Stripe',
+    role: 'Staff Frontend Engineer, Dashboard',
+    channel: 'email',
+    sender: 'meera.recruiting@stripe.com',
+    subject: 'Shortlisted — Next step: Intro call',
+    message:
+      'Hi Aarav, thanks for applying! The Dashboard team reviewed your profile and would love to invite you for a 25-minute screening call this week.',
+    receivedAt: '2h ago',
+    sentiment: 'shortlisted',
+    read: false,
+    actioned: false,
+    isSample: true,
+  },
+  {
+    id: 'reply-sample-datadog',
+    applicationId: 'app-seed-datadog',
+    company: 'Datadog',
+    role: 'Senior Engineer, Time-Series UI',
+    channel: 'whatsapp',
+    sender: 'Daniel · Datadog Talent',
+    subject: 'Technical interview update',
+    message:
+      'Great speaking with the panel! We are wrapping up feedback and should share an offer decision shortly. Will update you here and via email.',
+    receivedAt: 'Yesterday',
+    sentiment: 'offer',
+    read: false,
+    actioned: false,
+    isSample: true,
+  },
+];
 
 const DEFAULT_CONNECTED_PLATFORMS: LivePlatformId[] = [
   'remotive',
   'arbeitnow',
+  'remoteok',
+  'jobicy',
   'greenhouse',
   'lever',
   'ashby',
@@ -200,8 +294,19 @@ interface CareerContextValue {
   saveMilestone: (milestone: CareerMilestone, isNew: boolean) => void;
   deleteMilestone: (id: string) => void;
   moveMilestone: (index: number, direction: -1 | 1) => void;
+  reorderMilestones: (fromIndex: number, toIndex: number) => void;
   markCurrentMilestone: (id: string) => void;
+  education: EducationItem[];
+  saveEducation: (item: EducationItem, isNew: boolean) => void;
+  deleteEducation: (id: string) => void;
+  reorderEducation: (fromIndex: number, toIndex: number) => void;
+  reorderCaseStudies: (fromIndex: number, toIndex: number) => void;
   applyParsedResume: (result: ParsedResumeResult, autoSearchLive?: boolean) => void;
+  draftResumeAudit: NonNullable<ParsedResumeResult['draftAudit']> | null;
+  setDraftResumeAudit: React.Dispatch<
+    React.SetStateAction<NonNullable<ParsedResumeResult['draftAudit']> | null>
+  >;
+  lastExtractedResumeText: string;
   restoreDefaults: () => void;
   clearAllData: () => void;
   toggleSaveJob: (jobId: string) => void;
@@ -220,11 +325,79 @@ interface CareerContextValue {
     patch: Partial<Pick<ApplicationRecord, 'tailoredSummary' | 'coverLetter' | 'formResponses' | 'emailSubject' | 'emailBody'>>
   ) => void;
   submitApprovedApplication: (appId: string) => void;
-  oneButtonApproveAndPack: (appId: string) => ApplicationRecord | null;
+  oneButtonApproveAndPack: (appId: string) => Promise<ApplicationRecord | null>;
+  downloadApplicationPack: (appId: string) => void;
+  confirmApplicationSubmitted: (appId: string) => void;
+  acceptOffer: (
+    appId: string,
+    options?: {
+      switchFromExisting?: boolean;
+      overrideOffer?: { min?: number; max?: number; currency?: CurrencyFormat; notes?: string };
+    }
+  ) => { ok: boolean; conflictingOffer?: ApplicationRecord };
+  declineOrRejectApplication: (appId: string, headline?: string) => void;
   setApplicationApprovalStatus: (appId: string, status: ApprovalStatus) => void;
   deleteApplication: (appId: string) => void;
-  submitApplication: (job: MatchedJob, emailSubject: string, emailBody: string) => ApplicationRecord;
+  submitApplication: (job: MatchedJob, emailSubject: string, emailBody: string) => Promise<ApplicationRecord>;
   updateApplicationStage: (appId: string, stage: ApplicationStage) => void;
+  updateApplicationOffer: (
+    appId: string,
+    patch: {
+      offeredSalaryMin?: number;
+      offeredSalaryMax?: number;
+      offeredCurrency?: CurrencyFormat;
+      offeredCompensationNotes?: string;
+      offeredAt?: string;
+    }
+  ) => void;
+  activeAcceptedOffer: ApplicationRecord | null;
+  companyReplies: CompanyReply[];
+  unreadReplyCount: number;
+  gmailConnected: boolean;
+  gmailEmail: string | null;
+  gmailSyncing: boolean;
+  gmailLastSyncedAt: string | null;
+  gmailError: string | null;
+  connectAndSyncGmail: () => Promise<void>;
+  syncGmailReplies: (silent?: boolean) => Promise<number>;
+  syncJobAlertsFromGmail: () => Promise<number>;
+  sendFollowUpViaGmail: (
+    appId: string,
+    payload: { to: string; subject: string; body: string }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  keepWaitingApplication: (appId: string, extraDays?: number) => void;
+  overdueFollowUps: ApplicationRecord[];
+  quietCloseCandidates: ApplicationRecord[];
+  recentClosedApps: ApplicationRecord[];
+  archivedClosedApps: ApplicationRecord[];
+  runAutoDiscoveryCheck: (force?: boolean) => Promise<void>;
+  isSyncingAlerts: boolean;
+  disconnectGmail: () => void;
+  interviewTargetAppId: string | null;
+  setInterviewTargetAppId: (id: string | null) => void;
+  openInterviewStudioForApp: (appId: string) => void;
+  aiToolsFocusRequest: 'chat' | 'optimizer' | 'reality' | 'interview' | 'roadmap' | 'ats-twin' | null;
+  setAiToolsFocusRequest: (f: 'chat' | 'optimizer' | 'reality' | 'interview' | 'roadmap' | 'ats-twin' | null) => void;
+  replyInboxOpen: boolean;
+  setReplyInboxOpen: (open: boolean) => void;
+  replyInboxTargetAppId: string | null;
+  openReplyInboxForApp: (appId?: string | null) => void;
+  addCompanyReply: (reply: {
+    applicationId: string;
+    channel: ReplyChannel;
+    sender: string;
+    subject: string;
+    message: string;
+    sentiment: ReplySentiment;
+  }) => void;
+  applyCompanyReplyAction: (replyId: string, action: 'approved' | 'interview' | 'offer' | 'rejected') => void;
+  markReplyRead: (replyId: string) => void;
+  applicationsFilterRequest: ApplicationsPipelineFilter | null;
+  setApplicationsFilterRequest: (f: ApplicationsPipelineFilter | null) => void;
+  openApplicationsAt: (filter: ApplicationsPipelineFilter, appId?: string | null) => void;
+  motionEvent: CareerMotionEvent | null;
+  triggerMotion: (event: Omit<CareerMotionEvent, 'id'>) => void;
+  clearMotion: () => void;
   toast: ToastState | null;
   showToast: (message: string, onUndo?: () => void, undoLabel?: string) => void;
   dismissToast: () => void;
@@ -265,6 +438,7 @@ const DEFAULT_FILTERS: FilterState = {
   minMatchScore: 30,
   workMode: 'All',
   roleLevel: 'All',
+  roleFunction: 'All',
   employmentType: 'All',
   country: 'All',
   state: 'All',
@@ -354,6 +528,20 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
     const loaded = safeRead<CareerMilestone[]>(STORAGE_KEYS.milestones, DEFAULT_MILESTONES);
     return Array.isArray(loaded) && loaded.length > 0 ? loaded : DEFAULT_MILESTONES;
   });
+  const [education, setEducation] = useState<EducationItem[]>(() => {
+    const loaded = safeRead<EducationItem[]>(EDUCATION_KEY, DEFAULT_EDUCATION);
+    return Array.isArray(loaded) && loaded.length > 0 ? loaded : DEFAULT_EDUCATION;
+  });
+  const [gmailConnected, setGmailConnected] = useState<boolean>(() => isGmailConnected());
+  const [gmailEmail, setGmailEmail] = useState<string | null>(() => getGmailConnectedEmail());
+  const [gmailSyncing, setGmailSyncing] = useState(false);
+  const [gmailLastSyncedAt, setGmailLastSyncedAt] = useState<string | null>(null);
+  const [gmailError, setGmailError] = useState<string | null>(null);
+  const [isSyncingAlerts, setIsSyncingAlerts] = useState(false);
+  const [interviewTargetAppId, setInterviewTargetAppId] = useState<string | null>(null);
+  const [aiToolsFocusRequest, setAiToolsFocusRequest] = useState<
+    'chat' | 'optimizer' | 'reality' | 'interview' | 'roadmap' | 'ats-twin' | null
+  >(null);
   const [profile, setProfile] = useState<ResumeProfile>(() => ({
     ...DEFAULT_PROFILE,
     ...safeRead<Partial<ResumeProfile>>(STORAGE_KEYS.profile, {}),
@@ -431,7 +619,22 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const [motionEvent, setMotionEvent] = useState<CareerMotionEvent | null>(null);
+  const quoteIdxRef = useRef(0);
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [companyReplies, setCompanyReplies] = useState<CompanyReply[]>(() =>
+    safeRead<CompanyReply[]>(COMPANY_REPLIES_KEY, DEFAULT_SAMPLE_REPLIES)
+  );
+  const [replyInboxOpen, setReplyInboxOpen] = useState(false);
+  const [replyInboxTargetAppId, setReplyInboxTargetAppId] = useState<string | null>(null);
+  const [draftResumeAudit, setDraftResumeAudit] = useState<
+    NonNullable<ParsedResumeResult['draftAudit']> | null
+  >(() => safeRead<NonNullable<ParsedResumeResult['draftAudit']> | null>(DRAFT_AUDIT_KEY, null));
+  const [lastExtractedResumeText, setLastExtractedResumeText] = useState<string>(() =>
+    safeRead<string>(DRAFT_TEXT_KEY, '')
+  );
+  const [applicationsFilterRequest, setApplicationsFilterRequest] =
+    useState<ApplicationsPipelineFilter | null>(null);
 
   useEffect(() => {
     fetchEngineHealth().then(setEngineHealth);
@@ -447,8 +650,10 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
 
   // Persist to localStorage
   useEffect(() => safeWrite(STORAGE_KEYS.milestones, milestones), [milestones]);
+  useEffect(() => safeWrite(EDUCATION_KEY, education), [education]);
   useEffect(() => safeWrite(STORAGE_KEYS.profile, profile), [profile]);
   useEffect(() => safeWrite(STORAGE_KEYS.applications, applications), [applications]);
+  useEffect(() => safeWrite(COMPANY_REPLIES_KEY, companyReplies), [companyReplies]);
   useEffect(() => safeWrite(LIVE_JOBS_KEY, liveJobs), [liveJobs]);
   useEffect(() => safeWrite(STORAGE_KEYS.activity, activityFeed), [activityFeed]);
   useEffect(() => safeWrite(STORAGE_KEYS.notifications, notifications), [notifications]);
@@ -466,6 +671,8 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => safeWrite(RESUME_TRACKS_KEY, resumeTracks), [resumeTracks]);
   useEffect(() => safeWrite(ACTIVE_TRACK_KEY, activeTrackId), [activeTrackId]);
   useEffect(() => safeWrite(RESUME_TEMPLATE_KEY, resumeTemplate), [resumeTemplate]);
+  useEffect(() => safeWrite(DRAFT_AUDIT_KEY, draftResumeAudit), [draftResumeAudit]);
+  useEffect(() => safeWrite(DRAFT_TEXT_KEY, lastExtractedResumeText), [lastExtractedResumeText]);
 
   const currentWorkspacePayload = useMemo<WorkspacePayload>(
     () => ({
@@ -645,6 +852,14 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
     setToast(null);
   }, []);
 
+  const triggerMotion = useCallback((event: Omit<CareerMotionEvent, 'id'>) => {
+    setMotionEvent({ ...event, id: Date.now() + Math.floor(Math.random() * 1000) });
+  }, []);
+
+  const clearMotion = useCallback(() => {
+    setMotionEvent(null);
+  }, []);
+
   const syncNowToCloud = useCallback(async () => {
     if (!cloudUid) {
       showToast('Connect Google Sign-In to enable cloud sync');
@@ -694,6 +909,10 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
       if (match.total < filters.minMatchScore) return false;
       if (filters.workMode !== 'All' && job.workMode !== filters.workMode) return false;
       if (filters.roleLevel !== 'All' && job.level !== filters.roleLevel) return false;
+      if (filters.roleFunction && filters.roleFunction !== 'All') {
+        const fn = job.roleFunction || inferRoleFunction(job.role, job.requiredSkills, job.jdSummary);
+        if (fn !== filters.roleFunction) return false;
+      }
       if (filters.employmentType !== 'All' && job.employmentType !== filters.employmentType) return false;
       if (filters.country !== 'All' && job.country !== filters.country) return false;
       if (job.postedDaysAgo > filters.freshnessDays) return false;
@@ -739,6 +958,121 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
   const pendingApprovalCount = useMemo(
     () => applications.filter((a) => a.approvalStatus === 'Pending review' || a.approvalStatus === 'Approved').length,
     [applications]
+  );
+
+  const activeAcceptedOffer = useMemo(
+    () => applications.find((a) => a.stage === 'Offer Accepted' && a.approvalStatus !== 'Rejected') ?? null,
+    [applications]
+  );
+
+  // Follow-up & lifecycle buckets (3d nudge, 14d quiet prompt, 48h closed reset window, permanent archive)
+  const followUpAfterDays = Math.min(30, Math.max(1, notifications.followUpAfterDays ?? 3));
+  const autoCloseAfterDays = Math.min(60, Math.max(3, notifications.autoCloseAfterDays ?? 14));
+  const closedResetMs = Math.min(168, Math.max(12, notifications.closedResetHours ?? 48)) * 3_600_000;
+
+  const getDaysSinceTouch = useCallback((app: ApplicationRecord): number => {
+    const raw = app.lastFollowUpSentAt || app.appliedAt || app.updatedAt;
+    if (!raw) return 0;
+    const ts = Date.parse(raw);
+    if (!Number.isFinite(ts)) return 0;
+    return Math.max(0, Math.floor((Date.now() - ts) / 86_400_000));
+  }, []);
+
+  const overdueFollowUps = useMemo(() => {
+    return applications.filter((app) => {
+      if (app.approvalStatus !== 'Applied' || app.stage !== 'Applied') return false;
+      if ((app.followUpCount || 0) >= 2) return false;
+      const days = getDaysSinceTouch(app);
+      return days >= followUpAfterDays;
+    });
+  }, [applications, followUpAfterDays, getDaysSinceTouch]);
+
+  const quietCloseCandidates = useMemo(() => {
+    const now = Date.now();
+    return applications.filter((app) => {
+      if (app.approvalStatus !== 'Applied' || app.stage !== 'Applied') return false;
+      if (app.waitExtendedUntil && Date.parse(app.waitExtendedUntil) > now) return false;
+      const appliedTs = Date.parse(app.appliedAt || app.updatedAt || '');
+      if (!Number.isFinite(appliedTs)) return false;
+      return (now - appliedTs) / 86_400_000 >= autoCloseAfterDays;
+    });
+  }, [applications, autoCloseAfterDays]);
+
+  const { recentClosedApps, archivedClosedApps } = useMemo(() => {
+    const now = Date.now();
+    const recent: ApplicationRecord[] = [];
+    const archived: ApplicationRecord[] = [];
+    applications.forEach((app) => {
+      if (app.approvalStatus !== 'Rejected' && app.approvalStatus !== 'Expired') return;
+      if (app.archivedAt) {
+        archived.push(app);
+        return;
+      }
+      const closedTs = Date.parse(app.closedAt || app.updatedAt || '');
+      if (Number.isFinite(closedTs) && now - closedTs > closedResetMs) {
+        archived.push(app);
+      } else {
+        recent.push(app);
+      }
+    });
+    return { recentClosedApps: recent, archivedClosedApps: archived };
+  }, [applications, closedResetMs]);
+
+  const unreadReplyCount = useMemo(
+    () => companyReplies.filter((r) => !r.read && !r.actioned).length,
+    [companyReplies]
+  );
+
+  const openReplyInboxForApp = useCallback((appId?: string | null) => {
+    setReplyInboxTargetAppId(appId ?? null);
+    setReplyInboxOpen(true);
+  }, []);
+
+  const openApplicationsAt = useCallback(
+    (filter: ApplicationsPipelineFilter, appId?: string | null) => {
+      setApplicationsFilterRequest(filter);
+      if (appId) setSelectedApplicationId(appId);
+      setActiveTab('apply-bot');
+    },
+    []
+  );
+
+  const markReplyRead = useCallback((replyId: string) => {
+    setCompanyReplies((prev) =>
+      prev.map((r) => (r.id === replyId ? { ...r, read: true } : r))
+    );
+  }, []);
+
+  const addCompanyReply = useCallback(
+    (input: {
+      applicationId: string;
+      channel: ReplyChannel;
+      sender: string;
+      subject: string;
+      message: string;
+      sentiment: ReplySentiment;
+    }) => {
+      const app = applications.find((a) => a.id === input.applicationId);
+      if (!app) return;
+      const newReply: CompanyReply = {
+        id: `reply-${Date.now()}`,
+        applicationId: app.id,
+        company: app.company,
+        role: app.role,
+        channel: input.channel,
+        sender: input.sender.trim() || `${app.company} Recruiting`,
+        subject: input.subject.trim() || `Update from ${app.company}`,
+        message: input.message.trim(),
+        receivedAt: 'Just now',
+        sentiment: input.sentiment,
+        read: false,
+        actioned: false,
+      };
+      setCompanyReplies((prev) => [newReply, ...prev]);
+      logActivity(`New ${input.channel} reply from ${app.company}`, newReply.subject, 'approval');
+      showToast(`Logged reply from ${app.company} in Inbox`);
+    },
+    [applications, logActivity, showToast]
   );
 
   const botStatus = useMemo<BotStatus>(() => {
@@ -1134,6 +1468,46 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
     [cloudUid]
   );
 
+  const reorderCaseStudies = useCallback((fromIndex: number, toIndex: number) => {
+    setPortfolioCaseStudies((prev) => {
+      if (fromIndex < 0 || toIndex < 0 || fromIndex >= prev.length || toIndex >= prev.length || fromIndex === toIndex) {
+        return prev;
+      }
+      const next = [...prev];
+      const [item] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, item);
+      return next;
+    });
+  }, []);
+
+  const saveEducation = useCallback(
+    (item: EducationItem, isNew: boolean) => {
+      setEducation((prev) => (isNew ? [...prev, item] : prev.map((e) => (e.id === item.id ? item : e))));
+      showToast(isNew ? `Added ${item.institution}` : `Updated ${item.institution}`);
+    },
+    [showToast]
+  );
+
+  const deleteEducation = useCallback(
+    (id: string) => {
+      setEducation((prev) => prev.filter((e) => e.id !== id));
+      showToast('Removed education entry');
+    },
+    [showToast]
+  );
+
+  const reorderEducation = useCallback((fromIndex: number, toIndex: number) => {
+    setEducation((prev) => {
+      if (fromIndex < 0 || toIndex < 0 || fromIndex >= prev.length || toIndex >= prev.length || fromIndex === toIndex) {
+        return prev;
+      }
+      const next = [...prev];
+      const [item] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, item);
+      return next;
+    });
+  }, []);
+
   // Explicitly strips ALL private salary/CTC fields before writing public portfolio snapshot
   const publishPublicPortfolio = useCallback(
     (params: {
@@ -1174,6 +1548,7 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
             projects: [...m.projects],
           })),
         caseStudies: portfolioCaseStudies,
+        education: [...education],
         openToRoles: params.openToRoles,
         portfolioUrl: profile.portfolioUrl,
         allowAiTwin: params.allowAiTwin,
@@ -1185,7 +1560,7 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
       if (cloudUid) {
         void publishPublicPortfolioToCloud(cloudUid, publicPortfolio)
           .then(() => {
-            showToast(`Portfolio live globally at /u/${cleanSlug} (salaries stripped)`);
+            showToast(`3D Portfolio live globally at /u/${cleanSlug} (salaries stripped)`);
           })
           .catch((err) => {
             console.error('Cloud portfolio publish failed:', err);
@@ -1201,7 +1576,7 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
       );
       return publicPortfolio;
     },
-    [cloudUid, profile, milestones, portfolioCaseStudies, logActivity, showToast]
+    [cloudUid, profile, milestones, education, portfolioCaseStudies, logActivity, showToast]
   );
 
   const updateProfile = useCallback((patch: Partial<ResumeProfile>) => {
@@ -1271,6 +1646,19 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const reorderMilestones = useCallback((fromIndex: number, toIndex: number) => {
+    setMilestones((prev) => {
+      if (fromIndex < 0 || toIndex < 0 || fromIndex >= prev.length || toIndex >= prev.length || fromIndex === toIndex) {
+        return prev;
+      }
+      const next = [...prev];
+      const [item] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, item);
+      setSelectedMilestoneIndex(toIndex);
+      return next;
+    });
+  }, []);
+
   const markCurrentMilestone = useCallback(
     (id: string) => {
       setMilestones((prev) =>
@@ -1302,15 +1690,39 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         ...result.profilePatch,
         coreSkills: mergedSkills,
+        githubUrl: result.profilePatch.githubUrl || prev.githubUrl,
+        linkedinUrl: result.profilePatch.linkedinUrl || prev.linkedinUrl,
+        certifications:
+          result.profilePatch.certifications && result.profilePatch.certifications.length > 0
+            ? result.profilePatch.certifications
+            : prev.certifications,
+        languages:
+          result.profilePatch.languages && result.profilePatch.languages.length > 0
+            ? result.profilePatch.languages
+            : prev.languages,
+        autoFillVault: {
+          ...prev.autoFillVault,
+          ...result.profilePatch.autoFillVault,
+        },
       }));
+      if (result.draftAudit) {
+        setDraftResumeAudit(result.draftAudit);
+      }
+      if (result.extractedText) {
+        setLastExtractedResumeText(result.extractedText.slice(0, 24_000));
+      }
       setIsSampleData(false);
       setImportModalOpen(false);
       logActivity(
         'Resume parsed & profile updated',
-        `${result.milestones.length} work milestones · ${mergedSkills.length} skills extracted from ${result.sourceLabel}`,
+        `${result.milestones.length} work milestones · ${mergedSkills.length} skills extracted from ${result.sourceLabel}${result.draftAudit ? ` · Draft Audit ${result.draftAudit.scoreBefore}→${result.draftAudit.scoreAfter}` : ''}`,
         'resume'
       );
-      showToast(`Resume loaded from ${result.sourceLabel}`);
+      showToast(
+        result.draftAudit
+          ? `Resume loaded — Draft Audit (${result.draftAudit.scoreBefore}→${result.draftAudit.scoreAfter}) saved automatically!`
+          : `Resume loaded from ${result.sourceLabel}`
+      );
 
       if (autoSearchLive) {
         setActiveTab('jobs');
@@ -1341,13 +1753,15 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
   }, [milestones, showToast]);
 
   const clearAllData = useCallback(() => {
-    [...Object.values(STORAGE_KEYS), LIVE_JOBS_KEY].forEach((k) => {
+    [...Object.values(STORAGE_KEYS), LIVE_JOBS_KEY, DRAFT_AUDIT_KEY, DRAFT_TEXT_KEY].forEach((k) => {
       try {
         window.localStorage.removeItem(k);
       } catch {
         // Ignore
       }
     });
+    setDraftResumeAudit(null);
+    setLastExtractedResumeText('');
     setMilestones([]);
     setApplications([]);
     setLiveJobs([]);
@@ -1390,10 +1804,15 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
     (jobId: string): TailoredResume | null => {
       if (tailoredResumes[jobId]) return tailoredResumes[jobId];
       const found = scoredJobs.find((s) => s.job.id === jobId);
-      if (!found) return null;
-      return buildTailoredResume(found.job, milestones, profile, found.match);
+      if (found) {
+        return buildTailoredResume(found.job, milestones, profile, found.match);
+      }
+      const rawJob = jobs.find((j) => j.id === jobId);
+      if (!rawJob) return null;
+      const match = computeJobMatch(rawJob, milestones, profile, filters, matchWeights);
+      return buildTailoredResume(rawJob, milestones, profile, match);
     },
-    [tailoredResumes, scoredJobs, milestones, profile]
+    [tailoredResumes, scoredJobs, jobs, milestones, profile, filters, matchWeights]
   );
 
   const updateTailoredResume = useCallback(
@@ -1706,28 +2125,26 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
     [applications, logActivity, showToast]
   );
 
-  // ONE-BUTTON ACTION: Locks version with audit receipt, downloads tailored ATS resume HTML, marks Applied in tracker
+  // Approve & compute SHA-256 lock WITHOUT triggering an unwanted automatic file download
   const oneButtonApproveAndPack = useCallback(
-    (appId: string): ApplicationRecord | null => {
+    async (appId: string): Promise<ApplicationRecord | null> => {
       const target = applications.find((a) => a.id === appId);
       if (!target) return null;
       const nowIso = new Date().toISOString();
       const today = nowIso.slice(0, 10);
       const receiptHash =
         target.sha256Hash ||
-        `v${target.versionNumber}-${Date.now().toString(16)}`;
+        (await computeSha256Hex(buildApplicationHashInput(target)));
+      const nextStatus: ApprovalStatus = target.approvalStatus === 'Applied' ? 'Applied' : 'Approved';
       const tempRecord: ApplicationRecord = {
         ...target,
-        approvalStatus: 'Applied',
+        approvalStatus: nextStatus,
         approvedVersion: target.versionNumber,
         approvalRevokedReason: undefined,
         pausedVerificationReason: null,
-        appliedAt: today,
         updatedAt: today,
-        downloadedPackAt: nowIso,
         stage: target.stage || 'Applied',
       };
-      const fileName = downloadTailoredResumePack(tempRecord, profile, milestones);
       const receipt: AuditReceipt = {
         receiptId: `RCPT-${Date.now().toString(36).toUpperCase()}`,
         applicationId: target.id,
@@ -1736,10 +2153,10 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
         versionNumber: target.versionNumber,
         sha256Hash: receiptHash,
         approvedAt: nowIso,
-        exportedAt: nowIso,
+        exportedAt: target.downloadedPackAt ?? nowIso,
         channel: target.channel,
-        fileName,
-        note: 'Pack exported locally for manual upload on employer portal. Zero automated external spam.',
+        fileName: `${target.company.replace(/[^a-z0-9]+/gi, '_')}_v${target.versionNumber}.txt`,
+        note: 'Draft verified & locked. Use Download Resume Copy anytime if you want a local file.',
       };
       const updatedRecord: ApplicationRecord = {
         ...tempRecord,
@@ -1753,14 +2170,72 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
         );
       }
       logActivity(
-        `Applied & receipt issued for ${target.company}`,
-        `Receipt ${receipt.receiptId} · ${fileName}`,
+        `Locked draft for ${target.company}`,
+        `v${target.versionNumber} verified · ready to send`,
         'security'
       );
-      showToast(`Exported resume & issued receipt ${receipt.receiptId}`);
+      showToast(`${target.company} draft locked & ready. Open the portal and click Send when submitted.`);
       return updatedRecord;
     },
-    [cloudUid, applications, profile, milestones, logActivity, showToast]
+    [cloudUid, applications, logActivity, showToast]
+  );
+
+  // Manual-only download when the user explicitly requests a copy
+  const downloadApplicationPack = useCallback(
+    (appId: string) => {
+      const target = applications.find((a) => a.id === appId);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+      const fileName = downloadTailoredResumePack(target, profile, milestones);
+      const updated: ApplicationRecord = {
+        ...target,
+        downloadedPackAt: nowIso,
+        updatedAt: nowIso.slice(0, 10),
+      };
+      setApplications((prev) => prev.map((a) => (a.id === appId ? updated : a)));
+      if (cloudUid) {
+        void saveApplicationToCloud(cloudUid, updated).catch((err) =>
+          console.error('Cloud download timestamp save failed:', err)
+        );
+      }
+      showToast(`Downloaded ${fileName}`);
+    },
+    [applications, profile, milestones, cloudUid, showToast]
+  );
+
+  // Explicit user confirmation after submitting — launches paper-plane rocket animation!
+  const confirmApplicationSubmitted = useCallback(
+    (appId: string) => {
+      const target = applications.find((a) => a.id === appId);
+      if (!target) return;
+      const today = new Date().toISOString().slice(0, 10);
+      const updated: ApplicationRecord = {
+        ...target,
+        approvalStatus: 'Applied',
+        approvedVersion: target.approvedVersion ?? target.versionNumber,
+        appliedAt: target.appliedAt ?? today,
+        updatedAt: today,
+        stage: target.stage || 'Applied',
+      };
+      setApplications((prev) => prev.map((a) => (a.id === appId ? updated : a)));
+      if (cloudUid) {
+        void saveApplicationToCloud(cloudUid, updated).catch((err) =>
+          console.error('Cloud confirm submit save failed:', err)
+        );
+      }
+      logActivity(
+        `Sent application to ${target.company}`,
+        `v${updated.versionNumber} marked Applied in tracker`,
+        'approval'
+      );
+      triggerMotion({
+        type: 'rocket',
+        company: target.company,
+        role: target.role,
+        headline: `Sent to ${target.company}!`,
+      });
+    },
+    [cloudUid, applications, logActivity, triggerMotion]
   );
 
   const submitApprovedApplication = useCallback(
@@ -1776,22 +2251,29 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
       if (!target) return;
       const today = new Date().toISOString().slice(0, 10);
       setApplications((prev) =>
-        prev.map((a) =>
-          a.id === appId
-            ? {
-                ...a,
-                approvalStatus: status,
-                approvedVersion: status === 'Approved' ? a.versionNumber : status === 'Applied' ? a.approvedVersion : null,
-                appliedAt: status === 'Applied' ? a.appliedAt ?? today : a.appliedAt,
-                updatedAt: today,
-              }
-            : a
-        )
+        prev.map((a) => {
+          if (a.id !== appId) return a;
+          const updated: ApplicationRecord = {
+            ...a,
+            approvalStatus: status,
+            approvedVersion: status === 'Approved' ? a.versionNumber : status === 'Applied' ? a.approvedVersion : null,
+            appliedAt: status === 'Applied' ? a.appliedAt ?? today : a.appliedAt,
+            closedAt: status === 'Applied' || status === 'Approved' ? undefined : a.closedAt ?? new Date().toISOString(),
+            archivedAt: status === 'Applied' || status === 'Approved' ? undefined : a.archivedAt,
+            updatedAt: today,
+          };
+          if (cloudUid) {
+            void saveApplicationToCloud(cloudUid, updated).catch((err) =>
+              console.error('Cloud status update failed:', err)
+            );
+          }
+          return updated;
+        })
       );
       logActivity(`${target.company} marked ${status}`, target.role, 'approval');
       showToast(`${target.company} marked ${status}`);
     },
-    [applications, logActivity, showToast]
+    [applications, cloudUid, logActivity, showToast]
   );
 
   const deleteApplication = useCallback(
@@ -1816,12 +2298,13 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
   );
 
   const submitApplication = useCallback(
-    (job: MatchedJob, emailSubject: string, emailBody: string): ApplicationRecord => {
+    async (job: MatchedJob, emailSubject: string, emailBody: string): Promise<ApplicationRecord> => {
       const scored = scoredJobs.find((s) => s.job.id === job.id);
       const resume = getOrCreateTailoredResume(job.id);
-      const today = new Date().toISOString().slice(0, 10);
+      const nowIso = new Date().toISOString();
+      const today = nowIso.slice(0, 10);
 
-      const record: ApplicationRecord = {
+      const baseRecord: ApplicationRecord = {
         id: `app-${Date.now()}`,
         jobId: job.id,
         company: job.company,
@@ -1841,7 +2324,6 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
         approvedVersion: 1,
         appliedAt: today,
         updatedAt: today,
-        downloadedPackAt: new Date().toISOString(),
         resumeVersion: resume?.versionLabel ?? `${job.company}_v1.0`,
         tailoredSummary: resume?.summary ?? profile.summary,
         coverLetter: emailBody,
@@ -1853,7 +2335,25 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
         syncedToGraph: false,
       };
 
-      downloadTailoredResumePack(record, profile, milestones);
+      const hash = await computeSha256Hex(buildApplicationHashInput(baseRecord));
+      const record: ApplicationRecord = {
+        ...baseRecord,
+        sha256Hash: hash,
+        auditReceipt: {
+          receiptId: `RCPT-${Date.now().toString(36).toUpperCase()}`,
+          applicationId: baseRecord.id,
+          company: job.company,
+          role: job.role,
+          versionNumber: 1,
+          sha256Hash: hash,
+          approvedAt: nowIso,
+          exportedAt: nowIso,
+          channel: job.channel,
+          fileName: `${job.company.replace(/[^a-z0-9]+/gi, '_')}_v1.txt`,
+          note: 'Applied and tracked in Applications — waiting for company reply.',
+        },
+      };
+
       setApplications((prev) => [record, ...prev.filter((a) => a.jobId !== job.id)]);
       setSelectedApplicationId(record.id);
       if (cloudUid) {
@@ -1864,11 +2364,202 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
       if (resume) {
         setTailoredResumes((prev) => ({ ...prev, [job.id]: { ...resume, locked: true } }));
       }
-      logActivity(`Applied & downloaded ${job.company}`, `${record.matchScore}% fit · resume pack exported`, 'approval');
-      showToast(`Tailored resume downloaded & ${job.company} logged`);
+      logActivity(`Applied to ${job.company}`, `${record.matchScore}% fit · waiting for reply`, 'approval');
+      triggerMotion({
+        type: 'rocket',
+        company: job.company,
+        role: job.role,
+        headline: `Applied to ${job.company}!`,
+      });
       return record;
     },
-    [cloudUid, scoredJobs, getOrCreateTailoredResume, profile, milestones, logActivity, showToast]
+    [cloudUid, scoredJobs, getOrCreateTailoredResume, profile, logActivity, triggerMotion]
+  );
+
+  // Reality check: only ONE offer can be accepted at any time
+  const acceptOffer = useCallback(
+    (
+      appId: string,
+      options?: {
+        switchFromExisting?: boolean;
+        overrideOffer?: { min?: number; max?: number; currency?: CurrencyFormat; notes?: string };
+      }
+    ): { ok: boolean; conflictingOffer?: ApplicationRecord } => {
+      const targetApp = applications.find((a) => a.id === appId);
+      if (!targetApp) return { ok: false };
+
+      const existing = applications.find(
+        (a) => a.id !== appId && a.stage === 'Offer Accepted' && a.approvalStatus !== 'Rejected'
+      );
+
+      if (existing && !options?.switchFromExisting) {
+        return { ok: false, conflictingOffer: existing };
+      }
+
+      const ov = options?.overrideOffer;
+      const effMin =
+        typeof ov?.min === 'number' && ov.min > 0
+          ? ov.min
+          : typeof targetApp.offeredSalaryMin === 'number' && targetApp.offeredSalaryMin > 0
+            ? targetApp.offeredSalaryMin
+            : targetApp.salaryMin;
+      const effMax =
+        typeof ov?.max === 'number' && ov.max > 0
+          ? ov.max
+          : typeof targetApp.offeredSalaryMax === 'number' && targetApp.offeredSalaryMax > 0
+            ? targetApp.offeredSalaryMax
+            : targetApp.salaryMax;
+
+      const today = new Date().toISOString().slice(0, 10);
+      const updatedRecords: ApplicationRecord[] = [];
+
+      setApplications((prev) =>
+        prev.map((a) => {
+          if (a.id === appId) {
+            const next: ApplicationRecord = {
+              ...a,
+              offeredSalaryMin: effMin,
+              offeredSalaryMax: effMax,
+              offeredCurrency: ov?.currency ?? a.offeredCurrency,
+              offeredCompensationNotes: ov?.notes ?? a.offeredCompensationNotes,
+              stage: 'Offer Accepted',
+              approvalStatus: 'Applied',
+              appliedAt: a.appliedAt ?? today,
+              updatedAt: today,
+              syncedToGraph: true,
+            };
+            updatedRecords.push(next);
+            return next;
+          }
+          if (existing && a.id === existing.id) {
+            const declinedPrev: ApplicationRecord = {
+              ...a,
+              stage: 'Offer',
+              approvalStatus: 'Rejected',
+              recruiterNotes: a.recruiterNotes
+                ? `${a.recruiterNotes} · Declined after accepting ${targetApp.company}`
+                : `Declined after accepting ${targetApp.company}`,
+              updatedAt: today,
+              syncedToGraph: false,
+            };
+            updatedRecords.push(declinedPrev);
+            return declinedPrev;
+          }
+          return a;
+        })
+      );
+
+      if (cloudUid) {
+        updatedRecords.forEach((rec) => {
+          void saveApplicationToCloud(cloudUid, rec).catch((err) =>
+            console.error('Cloud offer update failed:', err)
+          );
+        });
+      }
+
+      // Sync accepted offer to Career Journey Graph using exact edited offer salary
+      const jobMatch = jobs.find((j) => j.id === targetApp.jobId);
+      const startYm = getCurrentYearMonth();
+      const midSalary = Math.round((effMin + effMax) / 2);
+      const newMilestone: CareerMilestone = {
+        id: `offer-${targetApp.jobId}-${Date.now()}`,
+        company: targetApp.company,
+        role: targetApp.role,
+        employmentType: 'Full-time',
+        startDate: startYm,
+        endDate: null,
+        isCurrent: true,
+        salary: midSalary,
+        location: targetApp.location,
+        monogram: targetApp.monogram,
+        accentColor: '#55E6A5',
+        logoDataUrl: null,
+        skills: jobMatch?.requiredSkills ?? profile.coreSkills.slice(0, 4),
+        responsibilities: [`Accepted offer via CareerChoice (${targetApp.matchScore}% Fit).`],
+        projects: [],
+        insight: `Accepted offer from ${targetApp.company}. Trajectory updated automatically.`,
+      };
+
+      setMilestones((prev) => {
+        const cleaned = existing
+          ? prev.filter((m) => !(m.id.startsWith('offer-') && m.company === existing.company))
+          : prev;
+        const alreadyHas = cleaned.some((m) => m.id.startsWith(`offer-${targetApp.jobId}`));
+        if (alreadyHas) return cleaned;
+        const updatedPrev = cleaned.map((m) => ({
+          ...m,
+          isCurrent: false,
+          endDate: m.endDate || startYm,
+        }));
+        const next = [...updatedPrev, newMilestone];
+        setSelectedMilestoneIndex(next.length - 1);
+        return next;
+      });
+
+      logActivity(
+        existing
+          ? `Switched accepted offer to ${targetApp.company}`
+          : `Accepted offer at ${targetApp.company}`,
+        existing ? `Declined ${existing.company} · synced to Career Graph` : 'Synced to Career Graph',
+        'graph'
+      );
+
+      triggerMotion({
+        type: 'fireworks',
+        company: targetApp.company,
+        role: targetApp.role,
+        headline: existing
+          ? `Switched to ${targetApp.company}!`
+          : `You accepted ${targetApp.company}!`,
+      });
+
+      return { ok: true };
+    },
+    [applications, cloudUid, jobs, profile.coreSkills, logActivity, triggerMotion]
+  );
+
+  // Close/reject/decline an application with dustbin animation + warm encouraging quote
+  const declineOrRejectApplication = useCallback(
+    (appId: string, headline?: string) => {
+      const target = applications.find((a) => a.id === appId);
+      if (!target) return;
+      const today = new Date().toISOString().slice(0, 10);
+      const quote = ENCOURAGING_QUOTES[quoteIdxRef.current % ENCOURAGING_QUOTES.length];
+      quoteIdxRef.current += 1;
+
+      const updated: ApplicationRecord = {
+        ...target,
+        approvalStatus: 'Rejected',
+        stage: target.stage === 'Offer Accepted' ? 'Offer' : target.stage,
+        syncedToGraph: target.stage === 'Offer Accepted' ? false : target.syncedToGraph,
+        closedAt: new Date().toISOString(),
+        archivedAt: undefined,
+        updatedAt: today,
+      };
+
+      setApplications((prev) => prev.map((a) => (a.id === appId ? updated : a)));
+      if (cloudUid) {
+        void saveApplicationToCloud(cloudUid, updated).catch((err) =>
+          console.error('Cloud decline save failed:', err)
+        );
+      }
+
+      if (target.stage === 'Offer Accepted') {
+        setMilestones((prev) =>
+          prev.filter((m) => !(m.id.startsWith('offer-') && m.company === target.company))
+        );
+      }
+
+      logActivity(`Closed ${target.company}`, target.role, 'approval');
+      triggerMotion({
+        type: 'dustbin',
+        company: target.company,
+        role: target.role,
+        headline: headline ?? `Closed ${target.company}`,
+        quote,
+      });
+    },
+    [applications, cloudUid, logActivity, triggerMotion]
   );
 
   const updateApplicationStage = useCallback(
@@ -1876,67 +2567,465 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
       const targetApp = applications.find((a) => a.id === appId);
       if (!targetApp) return;
 
+      if (stage === 'Offer Accepted') {
+        const result = acceptOffer(appId, { switchFromExisting: false });
+        if (!result.ok && result.conflictingOffer) {
+          showToast(
+            `You already accepted ${result.conflictingOffer.company}. Use "Switch Offer" in Offers to change.`
+          );
+        }
+        return;
+      }
+
       const today = new Date().toISOString().slice(0, 10);
-      setApplications((prev) =>
-        prev.map((a) =>
-          a.id === appId
-            ? {
-                ...a,
-                stage,
-                approvalStatus: 'Applied',
-                updatedAt: today,
-                syncedToGraph: stage === 'Offer Accepted' ? true : a.syncedToGraph,
-              }
-            : a
-        )
-      );
+      const updated: ApplicationRecord = {
+        ...targetApp,
+        stage,
+        approvalStatus: targetApp.approvalStatus === 'Rejected' ? 'Rejected' : 'Applied',
+        appliedAt: targetApp.appliedAt ?? today,
+        updatedAt: today,
+      };
+      setApplications((prev) => prev.map((a) => (a.id === appId ? updated : a)));
+      if (cloudUid) {
+        void saveApplicationToCloud(cloudUid, updated).catch((err) =>
+          console.error('Cloud stage save failed:', err)
+        );
+      }
 
-      if (stage === 'Offer Accepted' && !targetApp.syncedToGraph) {
-        const jobMatch = jobs.find((j) => j.id === targetApp.jobId);
-        const startYm = getCurrentYearMonth();
-        const midSalary = Math.round((targetApp.salaryMin + targetApp.salaryMax) / 2);
-
-        const newMilestone: CareerMilestone = {
-          id: `offer-${targetApp.jobId}-${Date.now()}`,
+      logActivity(`${targetApp.company} stage updated`, `Moved to ${stage}`, 'approval');
+      if (stage === 'Offer') {
+        triggerMotion({
+          type: 'fireworks',
           company: targetApp.company,
           role: targetApp.role,
-          employmentType: 'Full-time',
-          startDate: startYm,
-          endDate: null,
-          isCurrent: true,
-          salary: midSalary,
-          location: targetApp.location,
-          monogram: targetApp.monogram,
-          accentColor: '#55E6A5',
-          logoDataUrl: null,
-          skills: jobMatch?.requiredSkills ?? profile.coreSkills.slice(0, 4),
-          responsibilities: [
-            `Accepted offer via CareerChoice (${targetApp.matchScore}% Fit).`,
-          ],
-          projects: [],
-          insight: `Offer accepted! Trajectory updated automatically from your ${targetApp.company} application.`,
-        };
-
-        setMilestones((prev) => {
-          const updatedPrev = prev.map((m) => ({
-            ...m,
-            isCurrent: false,
-            endDate: m.endDate || startYm,
-          }));
-          const next = [...updatedPrev, newMilestone];
-          setSelectedMilestoneIndex(next.length - 1);
-          return next;
+          headline: `Offer received from ${targetApp.company}!`,
         });
-
-        logActivity(`${targetApp.company} synced to Career Graph`, 'Offer accepted · trajectory updated', 'graph');
-        showToast(`${targetApp.company} added to your Career Journey Graph!`);
       } else {
-        logActivity(`${targetApp.company} stage updated`, `Moved to ${stage}`, 'approval');
         showToast(`${targetApp.company} moved to ${stage}`);
       }
     },
-    [applications, jobs, profile.coreSkills, logActivity, showToast]
+    [applications, acceptOffer, cloudUid, logActivity, showToast, triggerMotion]
   );
+
+  const applyCompanyReplyAction = useCallback(
+    (replyId: string, action: 'approved' | 'interview' | 'offer' | 'rejected') => {
+      const reply = companyReplies.find((r) => r.id === replyId);
+      if (!reply) return;
+      setCompanyReplies((prev) =>
+        prev.map((r) => (r.id === replyId ? { ...r, read: true, actioned: true } : r))
+      );
+      if (action === 'rejected') {
+        declineOrRejectApplication(reply.applicationId, `Not selected at ${reply.company}`);
+        return;
+      }
+      if (action === 'offer') {
+        updateApplicationStage(reply.applicationId, 'Offer');
+        setSelectedApplicationId(reply.applicationId);
+        setApplicationsFilterRequest('offers');
+        setActiveTab('apply-bot');
+        return;
+      }
+      if (action === 'interview') {
+        updateApplicationStage(reply.applicationId, 'Interview');
+        setSelectedApplicationId(reply.applicationId);
+        setApplicationsFilterRequest('interviews');
+        setActiveTab('apply-bot');
+        return;
+      }
+      // approved -> Screening (shortlisted by company!)
+      updateApplicationStage(reply.applicationId, 'Screening');
+      setSelectedApplicationId(reply.applicationId);
+      setApplicationsFilterRequest('approved');
+      setActiveTab('apply-bot');
+    },
+    [companyReplies, declineOrRejectApplication, updateApplicationStage]
+  );
+
+  const updateApplicationOffer = useCallback(
+    (
+      appId: string,
+      patch: {
+        offeredSalaryMin?: number;
+        offeredSalaryMax?: number;
+        offeredCurrency?: CurrencyFormat;
+        offeredCompensationNotes?: string;
+        offeredAt?: string;
+      }
+    ) => {
+      const today = new Date().toISOString().slice(0, 10);
+      setApplications((prev) =>
+        prev.map((a) => {
+          if (a.id !== appId) return a;
+          const updated: ApplicationRecord = {
+            ...a,
+            ...patch,
+            updatedAt: today,
+          };
+          if (cloudUid) {
+            void saveApplicationToCloud(cloudUid, updated).catch((err) =>
+              console.error('Cloud offer patch failed:', err)
+            );
+          }
+          return updated;
+        })
+      );
+      showToast('Updated offer salary package');
+    },
+    [cloudUid, showToast]
+  );
+
+  const openInterviewStudioForApp = useCallback((appId: string) => {
+    setInterviewTargetAppId(appId);
+    setAiToolsFocusRequest('interview');
+    setActiveTab('ai-tools');
+  }, []);
+
+  const syncGmailReplies = useCallback(
+    async (silent = false): Promise<number> => {
+      if (!isGmailConnected()) {
+        setGmailConnected(false);
+        setGmailEmail(null);
+        return 0;
+      }
+      setGmailSyncing(true);
+      setGmailError(null);
+      try {
+        const activeApps = applications.filter((a) => a.approvalStatus !== 'Discovered');
+        const companies = activeApps.map((a) => a.company);
+        const { messages, authExpired } = await fetchRecentRecruiterEmails(companies, 20);
+        if (authExpired) {
+          setGmailConnected(false);
+          setGmailEmail(null);
+          setGmailError('Gmail session expired. Reconnect Gmail to continue auto-sync.');
+          return 0;
+        }
+
+        const seenIds = new Set(
+          companyReplies.map((r) => r.gmailMessageId).filter((v): v is string => Boolean(v))
+        );
+
+        let addedCount = 0;
+        const newReplies: CompanyReply[] = [];
+
+        for (const msg of messages) {
+          if (seenIds.has(msg.id)) continue;
+          const hay = `${msg.from} ${msg.subject} ${msg.snippet}`.toLowerCase();
+          const matchedApp = activeApps.find((a) => hay.includes(a.company.toLowerCase()));
+          if (!matchedApp) continue;
+
+          const cls = await classifyRecruiterReplyViaAI({
+            company: matchedApp.company,
+            role: matchedApp.role,
+            sender: msg.from,
+            subject: msg.subject,
+            snippet: msg.snippet,
+          });
+          if (!cls.isRecruiterReply && cls.sentiment === 'update') continue;
+
+          seenIds.add(msg.id);
+          const reply: CompanyReply = {
+            id: `reply-gmail-${msg.id}`,
+            gmailMessageId: msg.id,
+            applicationId: matchedApp.id,
+            company: matchedApp.company,
+            role: matchedApp.role,
+            channel: 'email',
+            sender: msg.from || `${matchedApp.company} Recruiting`,
+            subject: msg.subject,
+            message: msg.snippet || cls.summary,
+            receivedAt: msg.date ? new Date(msg.internalDate || Date.now()).toLocaleDateString() : 'Recent',
+            sentiment: cls.sentiment,
+            read: false,
+            actioned: cls.sentiment !== 'update',
+            autoSynced: true,
+          };
+          newReplies.push(reply);
+          addedCount += 1;
+
+          // Auto-move application based on detected recruiter email outcome
+          if (cls.sentiment === 'rejected' && matchedApp.approvalStatus !== 'Rejected') {
+            declineOrRejectApplication(matchedApp.id, `Email update: ${matchedApp.company}`);
+          } else if (cls.sentiment === 'offer' && matchedApp.stage !== 'Offer' && matchedApp.stage !== 'Offer Accepted') {
+            updateApplicationStage(matchedApp.id, 'Offer');
+          } else if (cls.sentiment === 'interview' && matchedApp.stage !== 'Interview' && matchedApp.stage !== 'Offer' && matchedApp.stage !== 'Offer Accepted') {
+            updateApplicationStage(matchedApp.id, 'Interview');
+          } else if (cls.sentiment === 'shortlisted' && matchedApp.stage === 'Applied') {
+            updateApplicationStage(matchedApp.id, 'Screening');
+          }
+        }
+
+        if (newReplies.length > 0) {
+          setCompanyReplies((prev) => [...newReplies, ...prev]);
+          logActivity(
+            `Gmail auto-synced ${newReplies.length} repl${newReplies.length === 1 ? 'y' : 'ies'}`,
+            'Application stages updated automatically',
+            'approval'
+          );
+        }
+        setGmailLastSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        if (!silent) {
+          showToast(
+            addedCount > 0
+              ? `Synced ${addedCount} recruiter email${addedCount === 1 ? '' : 's'} & updated stages`
+              : 'Gmail checked — no new matching recruiter replies yet'
+          );
+        }
+        return addedCount;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to sync Gmail right now.';
+        setGmailError(msg);
+        if (!silent) showToast(msg);
+        return 0;
+      } finally {
+        setGmailSyncing(false);
+      }
+    },
+    [applications, companyReplies, declineOrRejectApplication, updateApplicationStage, logActivity, showToast]
+  );
+
+  const connectAndSyncGmail = useCallback(async () => {
+    setGmailError(null);
+    const res = await connectGmailReadOnly();
+    if (!res.ok) {
+      setGmailError(res.error || 'Could not connect Gmail.');
+      showToast(res.error || 'Could not connect Gmail.');
+      return;
+    }
+    setGmailConnected(true);
+    setGmailEmail(res.email ?? getGmailConnectedEmail());
+    showToast('Gmail connected — checking recruiter replies (sending always asks first)…');
+    await syncGmailReplies(false);
+  }, [showToast, syncGmailReplies]);
+
+  const sendFollowUpViaGmail = useCallback(
+    async (
+      appId: string,
+      payload: { to: string; subject: string; body: string }
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const target = applications.find((a) => a.id === appId);
+      if (!target) return { ok: false, error: 'Application not found.' };
+
+      const res = await sendGmailMessage({
+        to: payload.to,
+        subject: payload.subject,
+        body: payload.body,
+      });
+
+      if (!res.ok) {
+        if (res.authExpired) {
+          setGmailConnected(false);
+          setGmailEmail(null);
+        }
+        return { ok: false, error: res.error };
+      }
+
+      const nowIso = new Date().toISOString();
+      const today = nowIso.slice(0, 10);
+      const nextCount = (target.followUpCount || 0) + 1;
+      const updated: ApplicationRecord = {
+        ...target,
+        recruiterEmail: payload.to,
+        followUpDraftSubject: payload.subject,
+        followUpDraftBody: payload.body,
+        followUpCount: nextCount,
+        lastFollowUpSentAt: nowIso,
+        followUpDate: new Date(Date.now() + 4 * 86_400_000).toISOString().slice(0, 10),
+        updatedAt: today,
+      };
+
+      setApplications((prev) => prev.map((a) => (a.id === appId ? updated : a)));
+      if (cloudUid) {
+        void saveApplicationToCloud(cloudUid, updated).catch((err) =>
+          console.error('Cloud follow-up save failed:', err)
+        );
+      }
+      logActivity(`Follow-up #${nextCount} sent`, `${target.company} · ${payload.to}`, 'approval');
+      showToast(`Follow-up sent to ${target.company} via Gmail!`);
+      return { ok: true };
+    },
+    [applications, cloudUid, logActivity, showToast]
+  );
+
+  const keepWaitingApplication = useCallback(
+    (appId: string, extraDays = 7) => {
+      const target = applications.find((a) => a.id === appId);
+      if (!target) return;
+      const extendIso = new Date(Date.now() + extraDays * 86_400_000).toISOString();
+      const today = new Date().toISOString().slice(0, 10);
+      const updated: ApplicationRecord = {
+        ...target,
+        waitExtendedUntil: extendIso,
+        updatedAt: today,
+      };
+      setApplications((prev) => prev.map((a) => (a.id === appId ? updated : a)));
+      if (cloudUid) {
+        void saveApplicationToCloud(cloudUid, updated).catch((err) =>
+          console.error('Cloud wait extension save failed:', err)
+        );
+      }
+      showToast(`Keeping ${target.company} open for ${extraDays} more days`);
+    },
+    [applications, cloudUid, showToast]
+  );
+
+  const syncJobAlertsFromGmail = useCallback(async (): Promise<number> => {
+    if (!isGmailConnected()) {
+      const conn = await connectGmailReadOnly();
+      if (!conn.ok) {
+        showToast(conn.error || 'Connect Gmail to import LinkedIn & Naukri job alerts.');
+        return 0;
+      }
+      setGmailConnected(true);
+      setGmailEmail(conn.email ?? getGmailConnectedEmail());
+    }
+    setIsSyncingAlerts(true);
+    try {
+      const { alerts, authExpired } = await fetchJobAlertEmails(14);
+      if (authExpired) {
+        setGmailConnected(false);
+        setGmailEmail(null);
+        showToast('Gmail session expired. Please reconnect Gmail.');
+        return 0;
+      }
+      if (alerts.length === 0) {
+        showToast('No recent LinkedIn, Naukri, or Indeed job alert emails found.');
+        return 0;
+      }
+
+      const existingIds = new Set(liveJobs.map((j) => j.id));
+      const newJobs: MatchedJob[] = alerts
+        .filter((a) => !existingIds.has(`gmail-alert-${a.id}`))
+        .map((a) => ({
+          id: `gmail-alert-${a.id}`,
+          company: a.company,
+          monogram: a.company.slice(0, 2).toUpperCase(),
+          accentColor: a.platform === 'linkedin' ? '#4DA3FF' : a.platform === 'naukri' ? '#36E0D0' : '#9275FF',
+          role: a.role,
+          level: inferExpandedRoleLevel(a.role),
+          roleFunction: inferRoleFunction(a.role, [], a.snippet),
+          employmentType: 'Full-time',
+          workMode: a.snippet.toLowerCase().includes('remote') ? 'Remote' : 'Hybrid',
+          country: a.platform === 'naukri' ? 'India' : 'All',
+          state: '',
+          city: '',
+          location: a.location,
+          salaryMin: 0,
+          salaryMax: 0,
+          salaryDisclosed: false,
+          minYearsExp: 0,
+          channel: 'Direct Employer Portal',
+          applyUrl: a.applyUrl,
+          source: 'preview',
+          platformSource: a.platform,
+          isLive: true,
+          requiresVerification: false,
+          postedLabel: `Alert ${a.receivedAt}`,
+          postedDaysAgo: Math.max(0, Math.floor((Date.now() - Date.parse(a.receivedAt || '')) / 86_400_000) || 1),
+          recruiterName: `${a.platform.toUpperCase()} Alert`,
+          recruiterEmail: '',
+          requiredSkills: [],
+          preferredSkills: [],
+          jdSummary: a.snippet || `Imported from your ${a.platform} Gmail job alert.`,
+          highlights: [`Imported automatically from ${a.platform} Gmail alert`],
+          screeningQuestions: [],
+        }));
+
+      if (newJobs.length > 0) {
+        setLiveJobs((prev) => [...newJobs, ...prev]);
+        setJobFeedMode('live');
+        logActivity(`Imported ${newJobs.length} job alert${newJobs.length === 1 ? '' : 's'} from Gmail`, 'LinkedIn / Naukri / Indeed', 'discovery');
+      }
+      showToast(
+        newJobs.length > 0
+          ? `Imported ${newJobs.length} job alert${newJobs.length === 1 ? '' : 's'} into Discovery`
+          : 'All recent Gmail job alerts are already imported'
+      );
+      return newJobs.length;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to sync Gmail job alerts right now.');
+      return 0;
+    } finally {
+      setIsSyncingAlerts(false);
+    }
+  }, [liveJobs, logActivity, showToast]);
+
+  const runAutoDiscoveryCheck = useCallback(
+    async (force = false) => {
+      const cadence = notifications.schedule || 'daily';
+      if (!force && cadence === 'manual') return;
+      const intervalMs =
+        cadence === 'daily'
+          ? 24 * 3_600_000
+          : cadence === 'weekly'
+            ? 7 * 24 * 3_600_000
+            : 30 * 24 * 3_600_000;
+      const lastTs = Date.parse(notifications.lastAutoDiscoveryAt || '');
+      if (!force && Number.isFinite(lastTs) && Date.now() - lastTs < intervalMs) {
+        return;
+      }
+      try {
+        const query = profile.targetRoles?.[0] || profile.coreSkills.slice(0, 2).join(' ') || 'engineer';
+        const res = await searchLiveJobsViaServer({
+          query,
+          skills: profile.coreSkills,
+          limit: 24,
+        });
+        const nowIso = new Date().toISOString();
+        const foundCount = res.jobs?.length || 0;
+        const summary = `${foundCount} role${foundCount === 1 ? '' : 's'} checked for "${query}" (${cadence})`;
+        if (foundCount > 0) {
+          setLiveJobs((prev) => {
+            const seen = new Set(prev.map((j) => j.id));
+            const merged = [...res.jobs.filter((j) => !seen.has(j.id)), ...prev];
+            return merged.slice(0, 120);
+          });
+        }
+        setNotifications((n) => ({
+          ...n,
+          lastAutoDiscoveryAt: nowIso,
+          lastDigestSummary: summary,
+        }));
+        logActivity('Scheduled job discovery complete', summary, 'discovery');
+
+        if (
+          foundCount > 0 &&
+          notifications.channels.browserPush &&
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted'
+        ) {
+          new Notification('CareerChoice Daily Job Check', {
+            body: `Found ${foundCount} matching roles based on your resume.`,
+          });
+        }
+        if (force) {
+          showToast(summary);
+        }
+      } catch {
+        if (force) showToast('Could not complete job check right now — try Scan Jobs in Discovery.');
+      }
+    },
+    [notifications, profile.coreSkills, profile.targetRoles, logActivity, showToast]
+  );
+
+  const autoDiscoveryRanRef = useRef(false);
+  useEffect(() => {
+    if (autoDiscoveryRanRef.current) return;
+    if (notifications.schedule === 'manual') return;
+    autoDiscoveryRanRef.current = true;
+    const timer = window.setTimeout(() => {
+      void runAutoDiscoveryCheck(false);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [notifications.schedule, runAutoDiscoveryCheck]);
+
+  const disconnectGmail = useCallback(() => {
+    clearGmailToken();
+    setGmailConnected(false);
+    setGmailEmail(null);
+    setGmailError(null);
+    showToast('Gmail auto-sync disconnected');
+  }, [showToast]);
 
   const openPreflightForJob = useCallback((jobId: string) => {
     setActivePreflightJobId(jobId);
@@ -2015,8 +3104,17 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
     saveMilestone,
     deleteMilestone,
     moveMilestone,
+    reorderMilestones,
     markCurrentMilestone,
+    education,
+    saveEducation,
+    deleteEducation,
+    reorderEducation,
+    reorderCaseStudies,
     applyParsedResume,
+    draftResumeAudit,
+    setDraftResumeAudit,
+    lastExtractedResumeText,
     restoreDefaults,
     clearAllData,
     toggleSaveJob,
@@ -2033,10 +3131,53 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
     editApplicationContent,
     submitApprovedApplication,
     oneButtonApproveAndPack,
+    downloadApplicationPack,
+    confirmApplicationSubmitted,
+    acceptOffer,
+    declineOrRejectApplication,
     setApplicationApprovalStatus,
     deleteApplication,
     submitApplication,
     updateApplicationStage,
+    updateApplicationOffer,
+    activeAcceptedOffer,
+    companyReplies,
+    unreadReplyCount,
+    gmailConnected,
+    gmailEmail,
+    gmailSyncing,
+    gmailLastSyncedAt,
+    gmailError,
+    connectAndSyncGmail,
+    syncGmailReplies,
+    syncJobAlertsFromGmail,
+    sendFollowUpViaGmail,
+    keepWaitingApplication,
+    overdueFollowUps,
+    quietCloseCandidates,
+    recentClosedApps,
+    archivedClosedApps,
+    runAutoDiscoveryCheck,
+    isSyncingAlerts,
+    disconnectGmail,
+    interviewTargetAppId,
+    setInterviewTargetAppId,
+    openInterviewStudioForApp,
+    aiToolsFocusRequest,
+    setAiToolsFocusRequest,
+    replyInboxOpen,
+    setReplyInboxOpen,
+    replyInboxTargetAppId,
+    openReplyInboxForApp,
+    addCompanyReply,
+    applyCompanyReplyAction,
+    markReplyRead,
+    applicationsFilterRequest,
+    setApplicationsFilterRequest,
+    openApplicationsAt,
+    motionEvent,
+    triggerMotion,
+    clearMotion,
     toast,
     showToast,
     dismissToast,

@@ -48,25 +48,86 @@ export async function fileToBase64(file: File): Promise<string> {
   });
 }
 
+export async function extractResumeTextViaServer(payload: {
+  filename: string;
+  mimeType: string;
+  text?: string;
+  base64Data?: string;
+}): Promise<{ ok: true; text: string; method: string } | { ok: false; error: string }> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch('/api/resume/extract-text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      return { ok: false, error: data?.error || `Could not extract text (${res.status})` };
+    }
+    return { ok: true, text: String(data.text || ''), method: String(data.method || 'plain-text') };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Text extraction timed out. Try pasting your resume text directly.'
+          : err instanceof Error
+            ? err.message
+            : 'Network error extracting resume text.',
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function parseResumeViaServer(payload: {
   filename: string;
   mimeType: string;
   text?: string;
   base64Data?: string;
-}): Promise<{ ok: true; source: 'gemini'; result: ParsedResumeResult } | { ok: false; code?: string; error: string }> {
+}): Promise<
+  | { ok: true; source: 'gemini' | 'server-parser'; extractedText?: string; result: ParsedResumeResult }
+  | { ok: false; code?: string; error: string }
+> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 14_000);
   try {
     const res = await fetch('/api/resume/parse', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
     const data = await res.json();
     if (!res.ok) {
       return { ok: false, code: data?.code, error: data?.error || `Resume parse failed (${res.status})` };
     }
-    return { ok: true, source: 'gemini', result: data.result as ParsedResumeResult };
+    const extractedText = typeof data?.extractedText === 'string' ? data.extractedText : undefined;
+    const rawResult = data.result as ParsedResumeResult;
+    return {
+      ok: true,
+      source: data?.source === 'gemini' ? 'gemini' : 'server-parser',
+      extractedText,
+      result: {
+        ...rawResult,
+        extractedText: rawResult.extractedText ?? extractedText,
+      },
+    };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Network error calling resume parser.' };
+    return {
+      ok: false,
+      error:
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Resume upload timed out — please try again or paste your resume text.'
+          : err instanceof Error
+            ? err.message
+            : 'Network error calling resume parser.',
+    };
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 

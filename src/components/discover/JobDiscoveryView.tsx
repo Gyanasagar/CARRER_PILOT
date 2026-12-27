@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Globe,
   Loader2,
+  Mail,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -16,16 +17,26 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { LivePlatformId, NoticePeriodOption, RoleLevel, WorkMode } from '../../types/career';
+import type {
+  ExternalPlatformId,
+  JobSource,
+  LivePlatformId,
+  NoticePeriodOption,
+  RoleFunction,
+  RoleLevel,
+  WorkMode,
+} from '../../types/career';
 import { useCareerStore } from '../../store/useCareerStore';
 import { formatSalaryRange } from '../../data/sampleData';
 import { safeExternalUrl } from '../../utils/resumeExport';
+import { ALL_ROLE_LEVELS, ROLE_FUNCTIONS } from '../../utils/roleTaxonomy';
 import {
   SUGGESTED_ATS_BOARDS,
   buildExternalPlatformLinks,
   type AtsProvider,
 } from '../../services/jobConnectors';
 import { CompanyMark } from '../CompanyMark';
+import { AllPlatformsHub } from './AllPlatformsHub';
 
 interface JobDiscoveryViewProps {
   isMobileMode?: boolean;
@@ -38,7 +49,6 @@ const MATCH_PRESETS = [
   { label: '85%+', value: 85 },
 ];
 const WORK_MODES: Array<'All' | WorkMode> = ['All', 'Remote', 'Hybrid', 'Onsite'];
-const ROLE_LEVELS: Array<'All' | RoleLevel> = ['All', 'Fresher', 'Internship', 'Mid-Level', 'Senior', 'Staff', 'Lead'];
 const NOTICE_PERIODS: NoticePeriodOption[] = ['Any', 'Immediate', '15 days', '30 days', '60 days', '90 days'];
 const FRESHNESS_OPTIONS = [
   { label: 'Any time', days: 30 },
@@ -49,6 +59,8 @@ const FRESHNESS_OPTIONS = [
 const CONNECTABLE_PLATFORMS: Array<{ id: LivePlatformId; label: string }> = [
   { id: 'remotive', label: 'Remotive' },
   { id: 'arbeitnow', label: 'Arbeitnow' },
+  { id: 'remoteok', label: 'RemoteOK' },
+  { id: 'jobicy', label: 'Jobicy' },
   { id: 'greenhouse', label: 'Greenhouse' },
   { id: 'lever', label: 'Lever' },
   { id: 'ashby', label: 'Ashby' },
@@ -84,11 +96,15 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
     resetSkippedJobs,
     applications,
     setImportModalOpen,
+    syncJobAlertsFromGmail,
+    isSyncingAlerts,
   } = useCareerStore();
 
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [filtersPanelOpen, setFiltersPanelOpen] = useState(false);
+  const [platformsHubOpen, setPlatformsHubOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<'filters' | 'platforms' | 'paste-jd'>('filters');
+  const [focusedExternalPortal, setFocusedExternalPortal] = useState<ExternalPlatformId | null>(null);
   const [atsProvider, setAtsProvider] = useState<AtsProvider>('greenhouse');
   const [atsSlug, setAtsSlug] = useState('stripe');
   const [extCompany, setExtCompany] = useState('');
@@ -128,17 +144,25 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
   const externalPlatformLinks = useMemo(
     () =>
       buildExternalPlatformLinks({
-        query: searchInput || profile.targetRoles?.[0] || profile.coreSkills.slice(0, 2).join(' '),
+        query:
+          searchInput ||
+          (filters.roleFunction && filters.roleFunction !== 'All' ? filters.roleFunction : '') ||
+          profile.targetRoles?.[0] ||
+          profile.coreSkills.slice(0, 2).join(' '),
         location: filters.country === 'India' ? 'India' : '',
         workMode: filters.workMode,
+        roleLevel: filters.roleLevel,
       }),
-    [searchInput, profile.targetRoles, profile.coreSkills, filters.country, filters.workMode]
+    [searchInput, filters.roleFunction, filters.roleLevel, profile.targetRoles, profile.coreSkills, filters.country, filters.workMode]
   );
 
   const activeFilterChips = useMemo(() => {
     const chips: Array<{ id: string; label: string; onRemove: () => void }> = [];
     if (filters.workMode !== 'All') {
       chips.push({ id: 'mode', label: filters.workMode, onRemove: () => setFilters((f) => ({ ...f, workMode: 'All' })) });
+    }
+    if (filters.roleFunction && filters.roleFunction !== 'All') {
+      chips.push({ id: 'func', label: filters.roleFunction, onRemove: () => setFilters((f) => ({ ...f, roleFunction: 'All' })) });
     }
     if (filters.roleLevel !== 'All') {
       chips.push({ id: 'level', label: filters.roleLevel, onRemove: () => setFilters((f) => ({ ...f, roleLevel: 'All' })) });
@@ -164,8 +188,32 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
     if (filters.visaOnly) {
       chips.push({ id: 'visa', label: 'Visa', onRemove: () => setFilters((f) => ({ ...f, visaOnly: false })) });
     }
+    if (filters.selectedSources && filters.selectedSources.length > 0) {
+      chips.push({
+        id: 'sources',
+        label: `Source: ${filters.selectedSources.join(', ')}`,
+        onRemove: () => setFilters((f) => ({ ...f, selectedSources: [] })),
+      });
+    }
     return chips;
   }, [filters, setFilters]);
+
+  const toggleSourceFilter = (src: JobSource) => {
+    setFocusedExternalPortal(null);
+    setFilters((f) => {
+      const curr = f.selectedSources ?? [];
+      const exists = curr.includes(src);
+      return {
+        ...f,
+        selectedSources: exists ? curr.filter((x) => x !== src) : [...curr, src],
+      };
+    });
+  };
+
+  const activeExternalLink = useMemo(
+    () => (focusedExternalPortal ? externalPlatformLinks.find((l) => l.id === focusedExternalPortal) ?? null : null),
+    [focusedExternalPortal, externalPlatformLinks]
+  );
 
   const handleRunScan = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -288,7 +336,26 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
 
         <button
           type="button"
-          onClick={() => setFiltersPanelOpen((v) => !v)}
+          onClick={() => {
+            setPlatformsHubOpen((v) => !v);
+            setFiltersPanelOpen(false);
+          }}
+          className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+            platformsHubOpen
+              ? 'border-[#4DA3FF]/60 bg-[#4DA3FF]/18 text-white'
+              : 'border-white/10 bg-[#070B14] text-slate-300 hover:text-white'
+          }`}
+        >
+          <Building2 className="h-3.5 w-3.5 text-[#36E0D0]" />
+          <span>Platforms ({CONNECTABLE_PLATFORMS.length + externalPlatformLinks.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setFiltersPanelOpen((v) => !v);
+            setPlatformsHubOpen(false);
+          }}
           className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
             filtersPanelOpen || activeFilterChips.length > 0
               ? 'border-[#36E0D0]/50 bg-[#36E0D0]/12 text-[#36E0D0]'
@@ -299,6 +366,59 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
           <span>Filters{activeFilterChips.length > 0 ? ` (${activeFilterChips.length})` : ''}</span>
         </button>
       </form>
+
+      {/* Universal Role Function & Seniority Level Strip (Entry to CEO) + LinkedIn / Naukri Smart Bridge */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0D1424]/80 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter by role function"
+            value={filters.roleFunction || 'All'}
+            onChange={(e) => setFilters((f) => ({ ...f, roleFunction: e.target.value as RoleFunction }))}
+            className="h-8 rounded-lg border border-white/10 bg-[#070B14] px-2.5 text-[11px] font-medium text-white focus:border-[#36E0D0] focus:outline-none"
+          >
+            {ROLE_FUNCTIONS.map((rf) => (
+              <option key={rf.id} value={rf.id}>{rf.label}</option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by seniority level"
+            value={filters.roleLevel}
+            onChange={(e) => setFilters((f) => ({ ...f, roleLevel: e.target.value as 'All' | RoleLevel }))}
+            className="h-8 rounded-lg border border-white/10 bg-[#070B14] px-2.5 text-[11px] font-medium text-white focus:border-[#36E0D0] focus:outline-none"
+          >
+            {ALL_ROLE_LEVELS.map((lv) => (
+              <option key={lv.id} value={lv.id}>{lv.label}</option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {externalPlatformLinks
+            .filter((lnk) => lnk.id === 'linkedin' || lnk.id === 'naukri')
+            .map((lnk) => (
+              <a
+                key={lnk.id}
+                href={lnk.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-[#4DA3FF]/50 hover:text-white"
+              >
+                <span>{lnk.id === 'linkedin' ? 'LinkedIn' : 'Naukri'}</span>
+                <ExternalLink className="h-3 w-3 text-[#36E0D0]" />
+              </a>
+            ))}
+          <button
+            type="button"
+            disabled={isSyncingAlerts}
+            onClick={() => void syncJobAlertsFromGmail()}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#36E0D0]/35 bg-[#36E0D0]/10 px-2.5 text-[11px] font-semibold text-[#36E0D0] transition-colors hover:bg-[#36E0D0]/20 disabled:opacity-55"
+          >
+            {isSyncingAlerts ? <Loader2 className="h-3 w-3 animate-spin" /> : <Mail className="h-3 w-3" />}
+            <span>{isSyncingAlerts ? 'Syncing…' : 'Sync Gmail Alerts'}</span>
+          </button>
+        </div>
+      </div>
 
       {/* Removable active filter pills (ONLY rendered when active) */}
       {activeFilterChips.length > 0 && (
@@ -322,6 +442,27 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
             <RotateCcw className="h-2.5 w-2.5" /> Reset
           </button>
         </div>
+      )}
+
+      {platformsHubOpen && (
+        <AllPlatformsHub
+          connectedPlatforms={connectedPlatforms}
+          onTogglePlatform={toggleConnectedPlatform}
+          externalLinks={externalPlatformLinks}
+          isSearching={isSearchingJobs}
+          isSyncingAlerts={isSyncingAlerts}
+          onScanAll={() => void scanAllConnectedPlatforms(searchInput)}
+          onSyncGmailAlerts={() => void syncJobAlertsFromGmail()}
+          onImportAtsBoard={(provider, slug) => void fetchAtsBoardJobs(provider, slug, searchInput)}
+          onQuickTrackExternal={(platformLabel, prefillUrl) => {
+            setPlatformsHubOpen(false);
+            setExtUrl(prefillUrl);
+            setExtJdText(`Applied / discovered via ${platformLabel}.`);
+            setPanelTab('paste-jd');
+            setFiltersPanelOpen(true);
+          }}
+          onClose={() => setPlatformsHubOpen(false)}
+        />
       )}
 
       {/* Collapsible Drawer: Filters | Platforms & ATS | Paste JD */}
@@ -375,7 +516,7 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
                     onChange={(e) => setFilters((f) => ({ ...f, roleLevel: e.target.value as 'All' | RoleLevel }))}
                     className="h-8 w-full rounded-lg border border-white/10 bg-[#070B14] px-2.5 text-xs text-white"
                   >
-                    {ROLE_LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
+                    {ALL_ROLE_LEVELS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
                   </select>
                 </label>
                 <label className="block">
@@ -440,6 +581,69 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
                     <span>{tog.label}</span>
                   </label>
                 ))}
+              </div>
+
+              {/* Explicit App / Platform Picker (choose exactly which platform to search) */}
+              <div className="space-y-2 border-t border-white/[0.06] pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-200">
+                    Filter by Platform (Live In-App Feeds)
+                  </span>
+                  {(filters.selectedSources?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setFilters((f) => ({ ...f, selectedSources: [] }))}
+                      className="text-[10px] text-[#4DA3FF] hover:underline"
+                    >
+                      Show all sources
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {CONNECTABLE_PLATFORMS.map((p) => {
+                    const selected = filters.selectedSources?.includes(p.id) ?? false;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => toggleSourceFilter(p.id)}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          selected
+                            ? 'border-[#4DA3FF]/60 bg-[#4DA3FF]/18 text-white'
+                            : 'border-white/10 bg-[#070B14] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="pt-1.5">
+                  <span className="mb-1.5 block text-[11px] font-semibold text-slate-200">
+                    Or Open Pre-Filled Search on a Specific Job App
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {externalPlatformLinks.map((lnk) => {
+                      const act = focusedExternalPortal === lnk.id;
+                      return (
+                        <button
+                          key={lnk.id}
+                          type="button"
+                          onClick={() => setFocusedExternalPortal(act ? null : lnk.id)}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                            act
+                              ? 'border-[#55E6A5]/60 bg-[#55E6A5]/15 text-[#55E6A5]'
+                              : 'border-white/10 bg-[#070B14] text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          {lnk.label}
+                          <span className="ml-1 text-[9px] text-slate-500">{lnk.region === 'India' ? 'IN' : ''}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -545,6 +749,49 @@ export function JobDiscoveryView({ isMobileMode = false }: JobDiscoveryViewProps
               </div>
             </form>
           )}
+        </div>
+      )}
+
+      {activeExternalLink && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#55E6A5]/30 bg-[#55E6A5]/8 px-4 py-3 text-xs">
+          <div>
+            <p className="font-semibold text-white">
+              Focused on {activeExternalLink.label}{' '}
+              <span className="font-mono text-[10px] text-[#55E6A5]">({activeExternalLink.region})</span>
+            </p>
+            <p className="text-[11px] text-slate-300">
+              {activeExternalLink.note}. External portals do not allow third-party scraping — open directly, then paste any JD you like into &ldquo;Paste External JD&rdquo; for AI matching.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={activeExternalLink.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#55E6A5] px-3.5 text-xs font-bold text-[#060A14] hover:bg-[#73EBB6]"
+            >
+              <span>Search {activeExternalLink.label}</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                setPanelTab('paste-jd');
+                setFiltersPanelOpen(true);
+              }}
+              className="h-8 rounded-lg border border-white/15 px-3 text-xs text-slate-200 hover:bg-white/[0.06]"
+            >
+              Paste JD
+            </button>
+            <button
+              type="button"
+              onClick={() => setFocusedExternalPortal(null)}
+              aria-label="Clear external portal focus"
+              className="p-1 text-slate-400 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       )}
 

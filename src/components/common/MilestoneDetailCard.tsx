@@ -172,7 +172,7 @@ export function MilestoneDetailCard({
                       />
                     )
                   ) : (
-                    'Undisclosed'
+                    <span className="text-sm font-medium text-slate-400">Not added (private)</span>
                   )}
                 </span>
               </div>

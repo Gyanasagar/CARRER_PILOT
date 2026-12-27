@@ -9,6 +9,8 @@ import { MobileShell } from './components/shells/MobileShell';
 import { PreFlightApplyDrawer } from './components/preflight/PreFlightApplyDrawer';
 import { ManageHistoryModal } from './components/modals/ManageHistoryModal';
 import { ResumeImportModal } from './components/modals/ResumeImportModal';
+import { CareerMotionOverlay } from './components/common/CareerMotionOverlay';
+import { HangingInboxDrawer } from './components/common/HangingInboxDrawer';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { CommandPalette } from './components/chrome/CommandPalette';
 import { OnboardingWizard } from './components/chrome/OnboardingWizard';
@@ -94,6 +96,8 @@ function AuthenticatedWorkspace({ onNavigatePath }: { onNavigatePath: (path: str
       <PreFlightApplyDrawer isMobileMode={showMobile} />
       <ManageHistoryModal />
       <ResumeImportModal />
+      <CareerMotionOverlay />
+      <HangingInboxDrawer />
 
       {/* Offline Banner */}
       {!isOnline && (

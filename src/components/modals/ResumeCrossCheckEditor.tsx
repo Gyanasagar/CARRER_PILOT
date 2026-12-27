@@ -178,6 +178,64 @@ export function ResumeCrossCheckEditor({
         />
       </label>
 
+      {/* Auto-Fill Vault Preview */}
+      {(profileDraft.phone ||
+        profileDraft.githubUrl ||
+        profileDraft.linkedinUrl ||
+        profileDraft.portfolioUrl ||
+        (profileDraft.certifications && profileDraft.certifications.length > 0) ||
+        (profileDraft.languages && profileDraft.languages.length > 0) ||
+        profileDraft.autoFillVault?.noticePeriod ||
+        profileDraft.autoFillVault?.workAuthorization) && (
+        <div className="rounded-xl border border-[#36E0D0]/25 bg-[#36E0D0]/[0.04] p-3">
+          <p className="mb-2 text-[11px] font-semibold text-[#36E0D0]">
+            Auto-Fill Vault (saved privately for one-click job forms)
+          </p>
+          <div className="grid gap-1.5 text-[11px] sm:grid-cols-2">
+            {profileDraft.phone && (
+              <div className="truncate text-slate-300">
+                <span className="text-slate-500">Phone:</span> {profileDraft.phone}
+              </div>
+            )}
+            {profileDraft.linkedinUrl && (
+              <div className="truncate text-slate-300">
+                <span className="text-slate-500">LinkedIn:</span> {profileDraft.linkedinUrl}
+              </div>
+            )}
+            {profileDraft.githubUrl && (
+              <div className="truncate text-slate-300">
+                <span className="text-slate-500">GitHub:</span> {profileDraft.githubUrl}
+              </div>
+            )}
+            {profileDraft.portfolioUrl && (
+              <div className="truncate text-slate-300">
+                <span className="text-slate-500">Portfolio:</span> {profileDraft.portfolioUrl}
+              </div>
+            )}
+            {profileDraft.autoFillVault?.noticePeriod && (
+              <div className="truncate text-slate-300">
+                <span className="text-slate-500">Notice:</span> {profileDraft.autoFillVault.noticePeriod}
+              </div>
+            )}
+            {profileDraft.autoFillVault?.workAuthorization && (
+              <div className="truncate text-slate-300">
+                <span className="text-slate-500">Work Auth:</span> {profileDraft.autoFillVault.workAuthorization}
+              </div>
+            )}
+            {profileDraft.certifications && profileDraft.certifications.length > 0 && (
+              <div className="truncate text-slate-300 sm:col-span-2">
+                <span className="text-slate-500">Certifications:</span> {profileDraft.certifications.join(', ')}
+              </div>
+            )}
+            {profileDraft.languages && profileDraft.languages.length > 0 && (
+              <div className="truncate text-slate-300 sm:col-span-2">
+                <span className="text-slate-500">Languages:</span> {profileDraft.languages.join(', ')}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Editable Work Milestones */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
@@ -199,12 +257,13 @@ export function ResumeCrossCheckEditor({
             const isEdu = /(university|college|high school|b\.?tech|bachelor|master of)/i.test(
               `${m.company} ${m.role}`
             );
+            const isMissingCompany = /^company\s*\(edit\)$/i.test(m.company.trim()) || !m.company.trim();
             const isBadDate = report.invertedDateIndices.includes(idx);
             return (
               <div
                 key={m.id}
                 className={`rounded-xl border p-2.5 ${
-                  isEdu || isBadDate
+                  isEdu || isBadDate || isMissingCompany
                     ? 'border-amber-400/40 bg-amber-400/5'
                     : 'border-white/[0.08] bg-[#070B14]/75'
                 }`}
@@ -274,11 +333,13 @@ export function ResumeCrossCheckEditor({
                     <span>Current</span>
                   </label>
                 </div>
-                {(isEdu || isBadDate) && (
+                {(isEdu || isBadDate || isMissingCompany) && (
                   <p className="mt-1.5 text-[10px] text-amber-300">
                     {isEdu
                       ? 'Looks like an education entry — delete it if you want your graph to be work-only.'
-                      : 'End date is earlier than start date — please fix.'}
+                      : isMissingCompany
+                        ? 'Company name was not on the same line — please type the employer name (e.g. TCS).'
+                        : 'End date is earlier than start date — please fix.'}
                   </p>
                 )}
               </div>

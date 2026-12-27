@@ -5,8 +5,8 @@
   --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --color-canvas: #070B14;
-  --color-surface: #101827;
+  --color-canvas: #090D16;
+  --color-surface: #0E1422;
   --color-electric: #4DA3FF;
   --color-cyan-glow: #36E0D0;
   --color-growth: #55E6A5;
@@ -18,7 +18,7 @@
   body,
   #root {
     min-height: 100%;
-    background-color: #070B14;
+    background-color: #090D16;
     color: #F8FAFC;
     font-family: var(--font-sans);
   }
@@ -120,9 +120,235 @@
   transition: filter 180ms ease;
 }
 
+/* CareerChoice celebratory & feedback motion keyframes */
+@keyframes paperPlaneFlight {
+  0% {
+    opacity: 0;
+    transform: translate3d(-38vw, 38vh, 0) scale(0.75) rotate(-18deg);
+  }
+  12% {
+    opacity: 1;
+    transform: translate3d(-24vw, 24vh, 0) scale(1.05) rotate(-26deg);
+  }
+  48% {
+    opacity: 1;
+    transform: translate3d(8vw, -4vh, 0) scale(1.12) rotate(-32deg);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(40vw, -36vh, 0) scale(0.78) rotate(-22deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(44vw, -40vh, 0) scale(0.35) rotate(-10deg);
+  }
+}
+
+@keyframes officeTargetPing {
+  0% {
+    opacity: 0;
+    transform: scale(0.85) translateY(-8px);
+  }
+  16% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  68% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  74% {
+    opacity: 1;
+    transform: scale(1.12) translateY(0);
+  }
+  84% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.95) translateY(-6px);
+  }
+}
+
+@keyframes trailSparkle {
+  0% {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  30% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.1) translate(-12px, 12px);
+  }
+}
+
+@keyframes fireworkParticle {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  75% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--fw-x, 80px), var(--fw-y, -80px), 0) scale(0.25);
+  }
+}
+
+@keyframes confettiDrop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -24px, 0) rotate(0deg);
+  }
+  12% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--cf-x, 20px), 65vh, 0) rotate(540deg);
+  }
+}
+
+@keyframes offerPopCard {
+  0% {
+    opacity: 0;
+    transform: scale(0.86) translateY(20px);
+  }
+  18% {
+    opacity: 1;
+    transform: scale(1.03) translateY(-2px);
+  }
+  26% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  86% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.96) translateY(-10px);
+  }
+}
+
+@keyframes cardTossToBin {
+  0% {
+    opacity: 0;
+    transform: translate3d(-24vw, -22vh, 0) scale(1) rotate(0deg);
+  }
+  16% {
+    opacity: 1;
+    transform: translate3d(-8vw, -28vh, 0) scale(0.88) rotate(14deg);
+  }
+  58% {
+    opacity: 1;
+    transform: translate3d(32vw, 10vh, 0) scale(0.56) rotate(95deg);
+  }
+  86% {
+    opacity: 0.9;
+    transform: translate3d(41vw, 35vh, 0) scale(0.32) rotate(175deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(41vw, 40vh, 0) scale(0.12) rotate(210deg);
+  }
+}
+
+@keyframes binLidBounce {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  28%, 62% {
+    transform: rotate(-36deg);
+  }
+  78% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes quoteRise {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.97);
+  }
+  14% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  86% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+@keyframes offerFloatGentle {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.animate-paper-plane {
+  animation: paperPlaneFlight 1550ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-office-ping {
+  animation: officeTargetPing 2200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-fw-particle {
+  animation: fireworkParticle 1400ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-confetti-drop {
+  animation: confettiDrop 2600ms cubic-bezier(0.2, 0.65, 0.3, 1) forwards;
+}
+
+.animate-offer-pop {
+  animation: offerPopCard 3200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-card-toss {
+  animation: cardTossToBin 1350ms cubic-bezier(0.45, 0, 0.85, 0.55) forwards;
+}
+
+.animate-bin-lid {
+  transform-origin: left bottom;
+  animation: binLidBounce 1500ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-quote-rise {
+  animation: quoteRise 3800ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-offer-float {
+  animation: offerFloatGentle 3.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-panel-enter,
-  .subtle-grid-drift {
+  .subtle-grid-drift,
+  .animate-paper-plane,
+  .animate-office-ping,
+  .animate-fw-particle,
+  .animate-confetti-drop,
+  .animate-offer-pop,
+  .animate-card-toss,
+  .animate-bin-lid,
+  .animate-quote-rise,
+  .animate-offer-float {
     animation: none !important;
   }
 }

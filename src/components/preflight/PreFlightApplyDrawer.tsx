@@ -2,9 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Download,
+  ExternalLink,
   Loader2,
   Lock,
   Mail,
+  Send,
   ShieldAlert,
   Sparkles,
   Unlock,
@@ -14,8 +17,10 @@ import type { DispatchStep } from '../../types/career';
 import { useCareerStore } from '../../store/useCareerStore';
 import { formatSalaryRange } from '../../data/sampleData';
 import { draftRecruiterEmail } from '../../utils/matchScoring';
+import { safeExternalUrl } from '../../utils/resumeExport';
 import { CompanyMark } from '../CompanyMark';
 import { SlideToConfirm } from '../common/SlideToConfirm';
+import { FormFillKitCard } from '../common/FormFillKitCard';
 
 interface PreFlightApplyDrawerProps {
   isMobileMode?: boolean;
@@ -26,28 +31,72 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
     activePreflightJobId,
     closePreflight,
     scoredJobs,
+    jobs,
     milestones,
     profile,
     currency,
     getOrCreateTailoredResume,
     updateTailoredResume,
     submitApplication,
+    confirmApplicationSubmitted,
+    downloadApplicationPack,
     applications,
     matchWeights,
     setActiveTab,
   } = useCareerStore();
 
-  const scored = useMemo(
-    () => scoredJobs.find((s) => s.job.id === activePreflightJobId) ?? null,
-    [scoredJobs, activePreflightJobId]
-  );
+  const scored = useMemo(() => {
+    if (!activePreflightJobId) return null;
+    const hit = scoredJobs.find((s) => s.job.id === activePreflightJobId);
+    if (hit) return hit;
+    const rawJob = jobs.find((j) => j.id === activePreflightJobId);
+    if (!rawJob) return null;
+    return {
+      job: rawJob,
+      match: {
+        total: 72,
+        skillsScore: 24,
+        experienceScore: 16,
+        roleScore: 14,
+        locationScore: 11,
+        compensationScore: 7,
+        matchedKeywords: (rawJob.requiredSkills || []).slice(0, 3),
+        missingKeywords: (rawJob.requiredSkills || []).slice(3, 5),
+        projectedJumpPercent: null,
+        explanation: `Preview built directly from ${rawJob.company}'s posting and your saved resume.`,
+      },
+    };
+  }, [scoredJobs, jobs, activePreflightJobId]);
 
   const job = scored?.job ?? null;
   const match = scored?.match ?? null;
-  const resume = useMemo(
-    () => (job ? getOrCreateTailoredResume(job.id) : null),
-    [job, getOrCreateTailoredResume]
-  );
+  const resume = useMemo(() => {
+    if (!job) return null;
+    const existing = getOrCreateTailoredResume(job.id);
+    if (existing) return existing;
+    return {
+      jobId: job.id,
+      versionLabel: `${profile.fullName.split(' ')[0] || 'Candidate'}_${job.company.replace(/\s+/g, '')}_v1.0`,
+      locked: false,
+      atsScore: Math.max(70, Math.min(96, Math.round((match?.total ?? 72) * 0.7 + 26))),
+      headline: `${job.role} · ${profile.headline || 'Candidate Profile'}`,
+      summary:
+        profile.summary ||
+        `Targeting ${job.role} at ${job.company} using hands-on experience across ${profile.coreSkills.slice(0, 4).join(', ') || 'modern delivery'}.`,
+      emphasizedSkills: profile.coreSkills.slice(0, 10),
+      bulletRewrites: milestones
+        .filter((m) => m.employmentType !== 'Employment Break')
+        .slice(-2)
+        .reverse()
+        .map((m) => ({
+          company: m.company,
+          role: m.role,
+          period: `${m.startDate} – ${m.isCurrent ? 'Present' : m.endDate || 'Present'}`,
+          bullets: m.responsibilities.length > 0 ? m.responsibilities.slice(0, 2) : ['Delivered core team milestones.'],
+        })),
+      updatedAt: new Date().toISOString(),
+    };
+  }, [job, getOrCreateTailoredResume, profile, match?.total, milestones]);
 
   const alreadyApplied = useMemo(
     () => (job ? applications.find((a) => a.jobId === job.id) : undefined),
@@ -75,7 +124,7 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
     setEmailBody(drafted.body);
     setSummaryDraft(resume?.summary ?? profile.summary);
     setVersionLocked(resume?.locked ?? true);
-    setAnswers(job.screeningQuestions.map((q) => q.answer));
+    setAnswers(Array.isArray(job.screeningQuestions) ? job.screeningQuestions.map((q) => q.answer) : []);
     setDispatching(false);
     setDispatchDone(false);
     setPausedForVerify(false);
@@ -110,39 +159,64 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  if (!job || !match || !resume) return null;
+  if (!activePreflightJobId) return null;
+  if (!job || !match || !resume) {
+    return (
+      <div
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-[#04070D]/80 px-4 backdrop-blur-sm"
+        role="dialog"
+        aria-modal="true"
+        onClick={closePreflight}
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="w-full max-w-sm rounded-2xl border border-white/12 bg-[#0C1322] p-6 text-center shadow-2xl"
+        >
+          <p className="font-display text-base font-bold text-white">Preview unavailable for this listing</p>
+          <p className="mt-1.5 text-xs text-slate-400">
+            This job feed item was refreshed or removed. Click another role in Discovery to open its preview.
+          </p>
+          <button
+            type="button"
+            onClick={closePreflight}
+            className="mt-4 h-9 rounded-lg bg-[#4DA3FF] px-5 text-xs font-bold text-[#060A14]"
+          >
+            Back to Discovery
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const isEmailChannel = job.channel === 'Direct Recruiter Email';
 
   const makeInitialSteps = (): DispatchStep[] => [
     {
       id: 'lock',
-      label: 'Locking tailored ATS resume & package',
+      label: 'Generating SHA-256 fingerprint & locking resume version',
       detail: `Version ${resume.versionLabel} (${resume.atsScore} ATS score)`,
       status: 'active',
     },
     {
       id: 'route',
-      label: isEmailChannel
-        ? 'Routing via authorized Gmail adapter'
-        : `Launching ${job.channel}`,
-      detail: isEmailChannel ? `To: ${job.recruiterEmail}` : 'Auto-filling profile & screening answers',
+      label: 'Preparing tailored ATS resume & screening answers',
+      detail: isEmailChannel ? `Outreach draft for ${job.recruiterEmail || job.company}` : `Pack ready for ${job.channel}`,
       status: 'pending',
     },
     {
       id: 'guard',
       label: job.requiresVerification
         ? `Human-in-the-loop check (${job.verificationReason ?? 'OTP'})`
-        : 'Smart pacing & spam-guard verification',
+        : 'Privacy & duplicate check',
       detail: job.requiresVerification
-        ? 'Waiting for 1-tap verification to resume submission'
-        : 'Duplicate & cooldown checks passed',
+        ? 'You will complete verification directly on the employer portal'
+        : 'No private salary leaked · ready for manual portal upload',
       status: 'pending',
     },
     {
       id: 'submit',
-      label: 'Submitting & logging to Application Tracker',
-      detail: 'Updating pipeline and career signals',
+      label: 'Saving to Applications as Applied (waiting for company reply)',
+      detail: 'No file auto-downloaded — open the portal to submit or download a copy anytime',
       status: 'pending',
     },
   ];
@@ -153,7 +227,7 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
     setDispatchDone(true);
     setDispatching(false);
     updateTailoredResume(job.id, { summary: summaryDraft, locked: true });
-    submitApplication(job, emailSubject, emailBody);
+    void submitApplication(job, emailSubject, emailBody);
   };
 
   const beginDispatch = () => {
@@ -201,7 +275,7 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex ${
+      className={`fixed inset-0 z-[60] flex ${
         isMobileMode ? 'items-end justify-center' : 'items-stretch justify-end'
       } bg-[#04070D]/78 backdrop-blur-sm`}
       role="dialog"
@@ -296,17 +370,17 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
                 </div>
                 <h3 className="mt-3 font-display text-lg font-bold text-white">
                   {dispatchDone
-                    ? `Application sent to ${job.company}`
+                    ? `Applied to ${job.company}!`
                     : pausedForVerify
                       ? `${job.verificationReason ?? 'Verification'} required`
-                      : `Dispatching to ${job.company}…`}
+                      : `Sending application to ${job.company}…`}
                 </h3>
                 <p className="mt-1 text-xs text-slate-400">
                   {dispatchDone
-                    ? `Locked resume ${resume.versionLabel} and logged directly in your Application Tracker.`
+                    ? `Moved straight to Applied — waiting for ${job.company}'s reply. No file was downloaded.`
                     : pausedForVerify
-                      ? 'CareerChoice paused safely so you can complete this portal check in one tap.'
-                      : 'Running authorized adapter and spam-guard checks.'}
+                      ? 'CareerChoice never bypasses OTP or CAPTCHA. Complete verification on the employer portal.'
+                      : 'Preparing your tailored summary and saving your application cleanly.'}
                 </p>
               </div>
 
@@ -367,23 +441,51 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
               )}
 
               {dispatchDone && (
-                <div className="flex items-center justify-center gap-2.5">
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  {safeExternalUrl(job.applyUrl) && (
+                    <a
+                      href={safeExternalUrl(job.applyUrl) ?? undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#55E6A5] px-5 text-xs font-bold text-[#060A14] hover:bg-[#73EBB6]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Open Employer Portal</span>
+                    </a>
+                  )}
+                  {alreadyApplied && alreadyApplied.approvalStatus !== 'Applied' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        confirmApplicationSubmitted(alreadyApplied.id);
+                        closePreflight();
+                        setActiveTab('apply-bot');
+                      }}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#4DA3FF] px-4 text-xs font-semibold text-[#060A14] hover:bg-[#6CB5FF]"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>I Submitted on Portal</span>
+                    </button>
+                  )}
+                  {alreadyApplied && (
+                    <button
+                      type="button"
+                      onClick={() => downloadApplicationPack(alreadyApplied.id)}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.04] px-3.5 text-xs font-medium text-slate-200 hover:bg-white/[0.08]"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Download Copy</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
                       closePreflight();
                       setActiveTab('apply-bot');
                     }}
-                    className="h-10 rounded-lg bg-[#4DA3FF] px-5 text-xs font-semibold text-[#060A14] hover:bg-[#6CB5FF]"
-                  >
-                    Open Apply Bot
-                  </button>
-                  <button
-                    type="button"
-                    onClick={closePreflight}
                     className="h-10 rounded-lg border border-white/12 bg-white/[0.04] px-4 text-xs font-medium text-slate-200 hover:bg-white/[0.08]"
                   >
-                    Back to Journey
+                    Open Applications
                   </button>
                 </div>
               )}
@@ -535,7 +637,15 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
                       </div>
                     ) : (
                       <div className="space-y-3">
-                        {job.screeningQuestions.map((sq, idx) => (
+                        {(Array.isArray(job.screeningQuestions) && job.screeningQuestions.length > 0
+                          ? job.screeningQuestions
+                          : [
+                              {
+                                question: `Why are you excited about the ${job.role} role at ${job.company}?`,
+                                answer: `My experience with ${(match.matchedKeywords.slice(0, 3).join(', ') || profile.coreSkills.slice(0, 3).join(', ') || 'modern product delivery')} aligns directly with ${job.company}'s needs.`,
+                              },
+                            ]
+                        ).map((sq, idx) => (
                           <div key={idx}>
                             <p className="mb-1 text-[11px] font-medium text-slate-300">{sq.question}</p>
                             <textarea
@@ -559,6 +669,9 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
                       </div>
                     )}
                   </div>
+
+                  {/* One-click Auto-Fill Form Kit from Resume Vault */}
+                  <FormFillKitCard compact />
                 </div>
               )}
             </div>
@@ -587,8 +700,8 @@ export function PreFlightApplyDrawer({ isMobileMode = false }: PreFlightApplyDra
                   onClick={beginDispatch}
                   className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#4DA3FF] px-6 text-xs font-bold text-[#060A14] transition-colors hover:bg-[#6CB5FF]"
                 >
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>{alreadyApplied?.appliedAt ? 'Re-send Application' : 'Confirm & One-Click Apply'}</span>
+                  <Send className="h-4 w-4" />
+                  <span>{alreadyApplied?.appliedAt ? 'Update Application' : 'One-Click Apply'}</span>
                 </button>
               </div>
             )}

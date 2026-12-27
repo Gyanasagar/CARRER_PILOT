@@ -100,7 +100,7 @@ service cloud.firestore {
         && data.currency in ['INR_LPA', 'USD_K']
         && data.speed in ['slow', 'normal', 'fast']
         && data.notifications is map
-        && data.notifications.size() <= 12
+        && data.notifications.size() <= 20
         && data.matchWeights is map
         && data.matchWeights.size() <= 8
         && isStringList(data.connectedPlatforms, 10)
@@ -163,6 +163,10 @@ service cloud.firestore {
           'appliedAt', 'updatedAtLabel', 'resumeVersion', 'tailoredSummary',
           'coverLetter', 'formResponses', 'emailSubject', 'emailBody',
           'recruiterName', 'recruiterEmail', 'recruiterNotes', 'followUpDate',
+          'followUpDraftSubject', 'followUpDraftBody', 'followUpCount',
+          'lastFollowUpSentAt', 'closedAt', 'archivedAt', 'waitExtendedUntil',
+          'lastReplyCheckedAt', 'interviewDate', 'platformSource',
+          'offeredSalaryMin', 'offeredSalaryMax', 'offeredCurrency', 'offeredCompensationNotes', 'offeredAt',
           'applyUrl', 'source', 'downloadedPackAt', 'auditReceipt', 'syncedToGraph',
           'createdAt', 'updatedAt'
         ])
@@ -175,7 +179,7 @@ service cloud.firestore {
         && isStringBounded(data.monogram, 1, 4)
         && isStringBounded(data.accentColor, 1, 16)
         && isStringBounded(data.role, 1, 140)
-        && data.level in ['Fresher', 'Internship', 'Mid-Level', 'Senior', 'Staff', 'Lead']
+        && data.level in ['Fresher', 'Internship', 'Mid-Level', 'Senior', 'Staff', 'Lead', 'Director', 'Executive']
         && data.workMode in ['Remote', 'Hybrid', 'Onsite']
         && isStringBounded(data.location, 0, 160)
         && data.salaryMin is number
@@ -201,6 +205,21 @@ service cloud.firestore {
         && isOptionalStringBounded(data, 'recruiterEmail', 254)
         && isOptionalStringBounded(data, 'recruiterNotes', 2000)
         && isOptionalStringBounded(data, 'followUpDate', 32)
+        && isOptionalStringBounded(data, 'followUpDraftSubject', 240)
+        && isOptionalStringBounded(data, 'followUpDraftBody', 4000)
+        && isOptionalNumber(data, 'followUpCount')
+        && isOptionalStringBounded(data, 'lastFollowUpSentAt', 40)
+        && isOptionalStringBounded(data, 'closedAt', 40)
+        && isOptionalStringBounded(data, 'archivedAt', 40)
+        && isOptionalStringBounded(data, 'waitExtendedUntil', 40)
+        && isOptionalStringBounded(data, 'lastReplyCheckedAt', 40)
+        && isOptionalStringBounded(data, 'interviewDate', 40)
+        && isOptionalStringBounded(data, 'platformSource', 40)
+        && isOptionalNumber(data, 'offeredSalaryMin')
+        && isOptionalNumber(data, 'offeredSalaryMax')
+        && (!('offeredCurrency' in data) || data.offeredCurrency == null || data.offeredCurrency in ['INR_LPA', 'USD_K'])
+        && isOptionalStringBounded(data, 'offeredCompensationNotes', 600)
+        && isOptionalStringBounded(data, 'offeredAt', 40)
         && isOptionalStringBounded(data, 'applyUrl', 512)
         && isOptionalStringBounded(data, 'source', 32)
         && isOptionalStringBounded(data, 'downloadedPackAt', 40)
@@ -252,7 +271,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'slug', 'ownerId', 'publishedAt', 'theme', 'fullName', 'headline',
-          'location', 'summary', 'skills', 'milestones', 'caseStudies',
+          'location', 'summary', 'skills', 'milestones', 'education', 'caseStudies',
           'openToRoles', 'portfolioUrl', 'allowAiTwin', 'createdAt', 'updatedAt'
         ])
         && data.slug == slug
@@ -267,6 +286,7 @@ service cloud.firestore {
         && isStringBounded(data.summary, 0, 4000)
         && isStringList(data.skills, 40)
         && isMapList(data.milestones, 25)
+        && (!('education' in data) || isMapList(data.education, 12))
         && isMapList(data.caseStudies, 20)
         && isStringList(data.openToRoles, 10)
         && isOptionalStringBounded(data, 'portfolioUrl', 300)
@@ -400,6 +420,12 @@ service cloud.firestore {
               'recruiterName', 'recruiterEmail', 'recruiterNotes', 'followUpDate',
               'updatedAtLabel', 'updatedAt'
             ])
+            // Action: Offer compensation details & acceptance
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'offeredSalaryMin', 'offeredSalaryMax', 'offeredCurrency',
+              'offeredCompensationNotes', 'offeredAt', 'stage', 'approvalStatus',
+              'syncedToGraph', 'updatedAtLabel', 'updatedAt'
+            ])
             // Action: Full sync by owner
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'company', 'monogram', 'accentColor', 'role', 'level', 'workMode',
@@ -409,6 +435,11 @@ service cloud.firestore {
               'appliedAt', 'updatedAtLabel', 'resumeVersion', 'tailoredSummary',
               'coverLetter', 'formResponses', 'emailSubject', 'emailBody',
               'recruiterName', 'recruiterEmail', 'recruiterNotes', 'followUpDate',
+              'followUpDraftSubject', 'followUpDraftBody', 'followUpCount',
+              'lastFollowUpSentAt', 'closedAt', 'archivedAt', 'waitExtendedUntil',
+              'lastReplyCheckedAt', 'interviewDate', 'platformSource',
+              'offeredSalaryMin', 'offeredSalaryMax', 'offeredCurrency',
+              'offeredCompensationNotes', 'offeredAt',
               'applyUrl', 'source', 'downloadedPackAt', 'auditReceipt',
               'syncedToGraph', 'updatedAt'
             ])
@@ -494,7 +525,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'slug', 'publishedAt', 'theme', 'fullName', 'headline', 'location',
-          'summary', 'skills', 'milestones', 'caseStudies', 'openToRoles',
+          'summary', 'skills', 'milestones', 'education', 'caseStudies', 'openToRoles',
           'portfolioUrl', 'allowAiTwin', 'updatedAt'
         ]);
       allow delete: if isVerifiedUser()

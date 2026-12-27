@@ -4,6 +4,7 @@ import {
   Bot,
   Briefcase,
   CheckCircle2,
+  GraduationCap,
   MapPin,
   Send,
   ShieldCheck,
@@ -12,6 +13,8 @@ import {
 import type { PublicPortfolio } from '../../types/career';
 import { askPortfolioAiTwin } from '../../services/aiService';
 import { fetchPublicPortfolioBySlug } from '../../services/firestoreService';
+import { TrainJourney3D } from './TrainJourney3D';
+import { InteractivePortfolioSession } from './InteractivePortfolioSession';
 
 const PUBLIC_PORTFOLIOS_KEY = 'cc_os_public_portfolios_v1';
 
@@ -37,6 +40,7 @@ export function PublicPortfolioPage({
     loadPublicPortfolioBySlug(slug)
   );
   const [loading, setLoading] = useState(true);
+  const [viewMode, setViewMode] = useState<'interactive' | '3d'>('interactive');
   const [question, setQuestion] = useState('');
   const [chat, setChat] = useState<Array<{ role: 'user' | 'twin'; text: string }>>([]);
   const [asking, setAsking] = useState(false);
@@ -136,14 +140,46 @@ export function PublicPortfolioPage({
             <ArrowLeft className="h-3.5 w-3.5" />
             <span>Back to Workspace</span>
           </button>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-300">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            <span>Public Snapshot · Private Salary Fields Stripped</span>
-          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl border border-white/10 bg-[#0D1424] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setViewMode('interactive')}
+                className={`rounded-lg px-3 py-1 font-semibold transition-colors ${
+                  viewMode === 'interactive' ? 'bg-[#4DA3FF] text-[#060A14]' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Interactive Session
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('3d')}
+                className={`rounded-lg px-3 py-1 font-semibold transition-colors ${
+                  viewMode === '3d' ? 'bg-[#36E0D0] text-[#060A14]' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                3D Train Stage
+              </button>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-300">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>Private Salary Fields Stripped</span>
+            </span>
+          </div>
         </div>
 
-        {/* Hero Card */}
-        <section className="rounded-3xl border border-white/10 bg-[#0D1526]/90 p-6 backdrop-blur-xl sm:p-8">
+        {viewMode === 'interactive' ? (
+          <InteractivePortfolioSession portfolio={portfolio} />
+        ) : (
+          <>
+            {/* Full 3D Nighttime Career Train */}
+            <section className="mb-6">
+              <TrainJourney3D portfolio={portfolio} heightClass="h-[480px] sm:h-[580px]" />
+            </section>
+
+            {/* Hero Card */}
+            <section className="rounded-3xl border border-white/10 bg-[#0D1526]/90 p-6 sm:p-8">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-widest" style={{ color: themeAccent }}>
@@ -183,6 +219,40 @@ export function PublicPortfolioPage({
             ))}
           </div>
         </section>
+
+        {/* Education (Schooling & College) */}
+        {(portfolio.education || []).length > 0 && (
+          <section className="mt-6 rounded-3xl border border-white/10 bg-[#0D1526]/85 p-6">
+            <h2 className="mb-4 flex items-center gap-2 font-display text-lg font-bold text-white">
+              <GraduationCap className="h-4 w-4" style={{ color: themeAccent }} />
+              <span>Schooling &amp; College</span>
+            </h2>
+            <div className="grid gap-3 md:grid-cols-2">
+              {(portfolio.education || []).map((edu) => (
+                <div key={edu.id} className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                        {edu.level === 'school' ? 'Schooling' : edu.level === 'college' ? 'College' : 'Certification'}
+                      </p>
+                      <h3 className="mt-0.5 text-sm font-bold text-white">{edu.institution}</h3>
+                      <p className="text-xs text-slate-300">
+                        {edu.degree}
+                        {edu.field ? ` · ${edu.field}` : ''}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                      {edu.startYear} — {edu.endYear || 'Present'}
+                    </span>
+                  </div>
+                  {edu.highlights && (
+                    <p className="mt-2 text-xs leading-relaxed text-slate-400">{edu.highlights}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Career Timeline (NO SALARY) */}
         <section className="mt-6 rounded-3xl border border-white/10 bg-[#0D1526]/85 p-6">
@@ -295,6 +365,8 @@ export function PublicPortfolioPage({
               </button>
             </form>
           </section>
+        )}
+          </>
         )}
       </div>
     </div>

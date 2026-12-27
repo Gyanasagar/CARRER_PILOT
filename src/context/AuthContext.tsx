@@ -13,6 +13,7 @@ import {
   ensureUserAccountDoc,
   updateUserOnboardingStatus,
 } from '../services/firestoreService';
+import { clearGmailToken } from '../services/gmailService';
 
 const DEMO_MODE_KEY = 'cc_os_demo_sandbox_active_v1';
 const SESSIONS_KEY = 'cc_os_sessions_v1';
@@ -154,30 +155,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return updated;
         });
 
-        try {
-          const { onboardingCompleted } = await ensureUserAccountDoc(fbUser);
-          setHasCompletedOnboarding(onboardingCompleted);
-          writeJson(ONBOARDED_KEY, onboardingCompleted);
-        } catch (err) {
-          console.error('Failed ensuring Firebase user account document:', err);
-        }
         setAuthReady(true);
+
+        void ensureUserAccountDoc(fbUser)
+          .then(({ onboardingCompleted }) => {
+            setHasCompletedOnboarding(onboardingCompleted);
+            writeJson(ONBOARDED_KEY, onboardingCompleted);
+          })
+          .catch((err) => {
+            console.error('Failed ensuring Firebase user account document:', err);
+          });
       } else {
         setFirebaseUser(null);
         const explicitDemo = readJson<boolean | null>(DEMO_MODE_KEY, null);
-        if (explicitDemo === false) {
-          // User explicitly signed out -> show AuthScreen with Google Sign-In
-          setUser(null);
-          setSessions([]);
-        } else {
-          // Zero-friction first visit: preview in Demo Sandbox with prominent Google Connect
+        if (explicitDemo === true) {
+          // User explicitly chose Demo Sandbox preview
           const demo = makeDemoUser();
           setUser(demo);
           const storedSessions = readJson<ActiveSession[]>(SESSIONS_KEY, []);
           setSessions(
             storedSessions.length > 0 ? storedSessions : [createCurrentSession(false)]
           );
-          writeJson(DEMO_MODE_KEY, true);
+        } else {
+          // Clean product entry: always start with the Sign-In screen first
+          setUser(null);
+          setSessions([]);
         }
         setAuthReady(true);
       }
@@ -225,6 +227,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(async () => {
     setAuthError(null);
+    clearGmailToken();
     writeJson(DEMO_MODE_KEY, false);
     if (auth.currentUser) {
       try {
@@ -288,6 +291,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             await firebaseSignOut(auth);
           }
         }
+        clearGmailToken();
         writeJson(DEMO_MODE_KEY, false);
         window.localStorage.removeItem(SESSIONS_KEY);
         setSessions([]);

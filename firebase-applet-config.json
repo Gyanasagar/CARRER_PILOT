@@ -3,10 +3,10 @@
   "appId": "1:668223227580:web:d3e691623b500799f672b9",
   "apiKey": "AIzaSyBP_eatSB1bmltju5v-1MLLOWJ7AW3nu9k",
   "authDomain": "thinking-interchange-x4flp.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-careerchoiceinte-8ddded01-6e8d-4f44-957a-eaa19980cebf",
   "storageBucket": "thinking-interchange-x4flp.firebasestorage.app",
   "messagingSenderId": "668223227580",
   "measurementId": "",
   "oAuthClientId": "668223227580-jrp0k1qctd04i735cifo5m5a9o0g4ivp.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "recaptchaSiteKey": "",
+  "firestoreDatabaseId": "ai-studio-careerchoiceinte-8ddded01-6e8d-4f44-957a-eaa19980cebf"
 }

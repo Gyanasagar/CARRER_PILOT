@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import {
   BrainCircuit,
+  Eye,
+  EyeOff,
   FileText,
   Globe,
   Home,
@@ -81,7 +83,7 @@ export function MobileShell({ previewFrame = false, onNavigatePath = () => {} }:
                 : 'border-white/10 bg-white/[0.04] text-slate-300'
             }`}
           >
-            {privacyBlur ? '👁' : '₹'}
+            {privacyBlur ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
           </button>
           <PWAInstallButton compact />
           <button

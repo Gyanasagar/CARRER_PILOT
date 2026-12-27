@@ -940,18 +940,30 @@ export function CareerJourneyGraph({
                     >
                       {m.company}
                     </text>
-                    <text
-                      y={placeBelow ? 14 : -14}
-                      textAnchor="middle"
-                      fill={isSel ? m.accentColor : '#94A3B8'}
-                      fontSize="9.8"
-                      fontFamily="JetBrains Mono, monospace"
-                    >
-                      {formatSalary(m.salary, currency, true)}
-                      {met?.growthPercent !== null && met?.growthPercent !== undefined
-                        ? `  ${met.growthPercent >= 0 ? '+' : ''}${met.growthPercent}%`
-                        : ''}
-                    </text>
+                    {m.salary !== null || (met?.growthPercent !== null && met?.growthPercent !== undefined) ? (
+                      <text
+                        y={placeBelow ? 14 : -14}
+                        textAnchor="middle"
+                        fill={isSel ? m.accentColor : '#94A3B8'}
+                        fontSize="9.8"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {m.salary !== null ? formatSalary(m.salary, currency, true) : ''}
+                        {met?.growthPercent !== null && met?.growthPercent !== undefined
+                          ? `  ${met.growthPercent >= 0 ? '+' : ''}${met.growthPercent}%`
+                          : ''}
+                      </text>
+                    ) : (
+                      <text
+                        y={placeBelow ? 14 : -14}
+                        textAnchor="middle"
+                        fill={isSel ? m.accentColor : '#64748B'}
+                        fontSize="9.2"
+                        fontFamily="Plus Jakarta Sans, sans-serif"
+                      >
+                        {m.role.length > 22 ? `${m.role.slice(0, 21)}…` : m.role}
+                      </text>
+                    )}
                   </g>
 
                   {/* Bottom axis date */}

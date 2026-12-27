@@ -1,9 +1,9 @@
 import { useMemo } from 'react';
-import { Compass, Plus } from 'lucide-react';
+import { ArrowRight, Compass, Plus } from 'lucide-react';
 import { useCareerStore } from '../../store/useCareerStore';
 
 export function SkillGapRoadmapCard() {
-  const { scoredJobs, profile, updateProfile, showToast } = useCareerStore();
+  const { scoredJobs, profile, updateProfile, setActiveTab, setAiToolsFocusRequest, showToast } = useCareerStore();
 
   const gaps = useMemo(() => {
     const counts = new Map<string, { label: string; roles: number; sampleCompanies: string[] }>();
@@ -26,14 +26,27 @@ export function SkillGapRoadmapCard() {
 
   return (
     <section className="rounded-2xl border border-white/[0.08] bg-[#101827]/78 p-5">
-      <div className="mb-3 flex items-center justify-between gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="font-display text-lg font-bold text-white">Skill Gap Roadmap</h2>
           <p className="text-xs text-slate-400">
             Highest-impact missing keywords across your top {Math.min(15, scoredJobs.length)} matched jobs.
           </p>
         </div>
-        <Compass className="h-5 w-5 text-amber-300" />
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setAiToolsFocusRequest('optimizer');
+              setActiveTab('ai-tools');
+            }}
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#4DA3FF]/40 bg-[#4DA3FF]/12 px-2.5 text-[11px] font-semibold text-[#93C5FD] hover:bg-[#4DA3FF]/22"
+          >
+            <span>Fix in Optimizer</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+          <Compass className="h-5 w-5 text-amber-300" />
+        </div>
       </div>
 
       {gaps.length === 0 ? (
